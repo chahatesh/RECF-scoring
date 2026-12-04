@@ -1,0 +1,49 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { remoteAPI } from './remote.mjs';
+
+const mime = {
+  '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp',
+  '.jpg': 'image/jpeg', '.png': 'image/png',
+  '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
+};
+
+const documents = new Map([['/', '/index.html'], ['/help', '/help.html'], ['/terms', '/terms.html'], ['/privacy', '/privacy.html']]);
+const staticFile = /^\/(?:[a-z0-9-]+\.(?:html|mjs|css)|assets\/[a-z0-9-]+\.(?:webp|svg|jpg|png|woff2|txt))$/;
+
+export function siteServer(options = {}) {
+  const env = options.env ?? process.env;
+  const directory = options.directory ?? env.FIELDDESK_PUBLIC ?? fileURLToPath(new URL('../dist/', import.meta.url));
+  const api = remoteAPI(env, options.store);
+  return createServer(async (req, res) => {
+    try {
+      const path = new URL(req.url, 'http://fielddesk.local').pathname;
+      if (path.startsWith('/api/remote/')) return void await api(req, res, path);
+      const requested = documents.get(path.replace(/(.+)\/$/, '$1')) ?? path;
+      if (!['GET', 'HEAD'].includes(req.method) || !staticFile.test(requested)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Page not found');
+        return;
+      }
+      const data = await readFile(join(directory, requested.slice(1)));
+      res.writeHead(200, {
+        'Content-Type': mime[extname(requested)], 'X-Content-Type-Options': 'nosniff',
+        'Content-Length': data.length,
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Cache-Control': requested.startsWith('/assets/') ? 'public, max-age=3600' : 'no-cache',
+        'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      });
+      res.end(req.method === 'HEAD' ? undefined : data);
+    } catch (error) {
+      if (!res.headersSent) res.writeHead(error.code === 'ENOENT' ? 404 : 500, { 'Content-Type': 'text/plain' });
+      res.end(error.code === 'ENOENT' ? 'Page not found' : 'Could not load this page');
+    }
+  });
+}
+
+if (!process.env.NODE_TEST_CONTEXT) {
+  const port = Number(process.env.PORT || 8080);
+  siteServer().listen(port, process.env.FIELDDESK_BIND || '0.0.0.0', () => console.log(`FieldDesk listening on ${port}`));
+}

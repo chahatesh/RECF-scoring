@@ -1,0 +1,14 @@
+{
+  "name": "fielddesk-recf",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "deploy": "wasmer deploy --build-remote --non-interactive"
+  },
+  "dependencies": {
+    "pg": "8.23.1",
+    "qrcode-generator": "2.0.4"
+  }
+}

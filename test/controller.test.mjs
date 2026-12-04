@@ -1,0 +1,197 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { siteServer } from '../server/index.mjs';
+import { memoryRooms } from '../server/rooms.mjs';
+import { blankCard, cleanCard, evaluate, limitFor } from '../dist/rules.mjs';
+import { createSchedule, makeEvent, matchPoints, nextMatch, parseRoster } from '../dist/event.mjs';
+import { MatchClock } from '../dist/timer.mjs';
+
+test('pairing isolates host and phone, confirms duplicate commands once, and revokes access', async t => {
+  const app = siteServer({ store: memoryRooms() });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => app.close());
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const target = randomUUID();
+  const snapshot = { target, stage: 'score' };
+  const post = async (operation, data, headers = {}) => {
+    const res = await fetch(`${base}/api/remote/${operation}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+  assert.equal((await post('create', { snapshot }, { Origin: 'https://elsewhere.example' })).status, 403);
+  const created = await post('create', { snapshot });
+  assert.equal(created.status, 201);
+  assert.match(created.data.qr, /^data:image\//);
+  const { code, token } = created.data;
+  assert.equal(new URL(created.data.url).hash, `#${code}`);
+  const controller = { code, token: randomBytes(32).toString('hex') };
+  const host = { code, token };
+  assert.equal((await post('read', controller)).status, 404);
+  assert.equal((await post('join', controller)).status, 200);
+  assert.equal((await post('join', { code, token: randomBytes(32).toString('hex') })).status, 409);
+  assert.equal((await post('host', { ...controller, acks: [], snapshot })).status, 404);
+  assert.equal((await post('peek', controller)).status, 404);
+  const command = { target, id: randomUUID(), action: 'step', key: 'bag.4.yellow', value: 1 };
+  assert.equal((await post('command', { ...controller, command: { ...command, target: 'old' } })).status, 409);
+  assert.equal((await post('command', { ...controller, command: { ...command, value: 12 } })).status, 400);
+  await post('command', { ...controller, command });
+  await post('command', { ...controller, command });
+  const followup = { ...command, id: randomUUID(), key: 'bag.0.yellow' };
+  assert.equal((await post('command', { ...controller, commands: [command, followup, followup] })).status, 200);
+  const invalid = [{ ...command, id: randomUUID() }, { ...command, id: randomUUID(), target: 'old' }];
+  assert.equal((await post('command', { ...controller, commands: invalid })).status, 409);
+  const pending = await post('peek', host);
+  assert.equal(pending.data.connected, true);
+  assert.deepEqual(pending.data.commands.map(item => item.id), [command.id, followup.id]);
+  const ack = { id: command.id, ok: true };
+  const acks = [ack, { id: followup.id, ok: true }];
+  assert.deepEqual((await post('host', { ...host, acks, snapshot })).data.commands, []);
+  assert.deepEqual((await post('read', { ...controller, heartbeat: false })).data.acknowledgements.map(item => item.id),
+    [command.id, followup.id]);
+  const solo = { target, id: randomUUID(), action: 'open-solo', value: { teamId: randomUUID(), mode: 'coding' } };
+  assert.equal((await post('command', { ...controller, commands: [solo] })).status, 200);
+  assert.equal((await post('peek', host)).data.commands[0].value.mode, 'coding');
+  const checkIn = { target, id: randomUUID(), action: 'team-status', value: { teamId: randomUUID(), field: 'checked', value: true } };
+  const invalidCheckIn = { ...checkIn, value: { ...checkIn.value, field: 'name' } };
+  assert.equal((await post('command', { ...controller, command: invalidCheckIn })).status, 400);
+  const awards = { target, id: randomUUID(), action: 'awards', value: true };
+  assert.equal((await post('command', { ...controller, commands: [checkIn, awards] })).status, 200);
+  assert.deepEqual((await post('peek', host)).data.commands.map(item => item.action), ['open-solo', 'team-status', 'awards']);
+  assert.equal((await post('close', host)).status, 200);
+  assert.equal((await post('read', controller)).status, 404);
+});
+
+test('a display link serves multiple viewers and can only be updated or stopped by the desk', async t => {
+  const app = siteServer({ store: memoryRooms() });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => app.close());
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const post = async (action, body) => {
+    const response = await fetch(`${base}/api/remote/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return [response.status, await response.json()];
+  };
+  const event = { name: 'Test event', teams: {}, matches: [], ranks: [], skills: [] };
+  const sentAt = Date.now();
+  const snapshot = { title: 'Test match', total: 5, deadline: sentAt + 60_000 };
+  const [created, room] = await post('display-create', { snapshot, event, sentAt });
+  assert.equal(created, 201);
+  const [code, token] = new URL(room.url).hash.slice(1).split('.');
+  assert.equal(code, room.code);
+  assert.notEqual(room.token, token);
+  const viewer = { code, token };
+  const desk = { code, token: room.token };
+  const results = await Promise.all(Array.from({ length: 8 }, () => post('display-read', viewer)));
+  for (const [status, data] of results) {
+    assert.equal(status, 200);
+    assert.equal(data.snapshot.total, 5);
+    assert.equal(data.event.name, event.name);
+    assert.ok(Math.abs(data.snapshot.deadline - data.serverTime - 60_000) < 1500);
+  }
+  assert.equal((await post('display-sync', { ...viewer, snapshot, sentAt }))[0], 404);
+  assert.equal((await post('display-close', viewer))[0], 404);
+  assert.equal((await post('join', viewer))[0], 404);
+  assert.equal((await post('display-read', desk))[0], 404);
+  assert.equal((await post('display-sync', { ...desk, snapshot: { ...snapshot, total: 20 }, sentAt }))[0], 200);
+  const [, update] = await post('display-read', { ...viewer, revision: 1, eventRevision: 1 });
+  assert.equal(update.snapshot.total, 20);
+  assert.equal(Object.hasOwn(update, 'event'), false);
+  assert.equal((await post('display-close', desk))[0], 200);
+  assert.equal((await post('display-read', viewer))[0], 404);
+});
+
+test('Pinnacle calculates autonomous points, rejects a foul, and retains legacy awards', () => {
+  const card = cleanCard('achieve', 'alliance', { values: { 'auto.red': 1 } });
+  assert.equal(evaluate('achieve', 'alliance', card).ranking.red.auto, 1);
+  Object.assign(card.values, {
+    'auto.red.recorded': 1, 'auto.red.cups': 3, 'auto.red.pins': 4, 'auto.red.goals': 1, 'auto.red.roller': 1,
+  });
+  assert.equal(evaluate('achieve', 'alliance', card).ranking.red.auto, 0);
+  card.values['auto.red.goals'] = 2;
+  assert.equal(evaluate('achieve', 'alliance', card).ranking.red.auto, 1);
+  card.values['auto.red.foul'] = 1;
+  assert.equal(evaluate('achieve', 'alliance', card).ranking.red.auto, 0);
+  assert.equal(cleanCard('achieve', 'alliance', card).values['auto.red.roller'], 1);
+});
+
+test('Pinnacle scores both neutral rollers independently and uses the shared alliance rollers', () => {
+  const card = cleanCard('achieve', 'alliance', { values: {
+    'red.red': 2, 'red.cup': 2, 'red.yellow': 4, 'red2.red': 1, 'red2.yellow': 1, 'red.roller': 'blue',
+    'blue.blue': 1, 'blue2.yellow': 1, 'blue.roller': 'blue',
+    'neutral.red': 1, 'neutral.blue': 1, 'neutral.yellow': 1, 'neutral.cup': 2, 'neutral.roller': 'red',
+    'neutral2.red': 1, 'neutral2.yellow': 2, 'neutral2.cup': 1, 'neutral2.roller': 'blue',
+    'center.red': 1, 'center.blue': 1, 'center.yellow': 1, 'center.cup': 2,
+    'park.red1': 1, 'stack.red': 1,
+  } });
+  const score = evaluate('achieve', 'alliance', card);
+  assert.deepEqual(score.goals, {
+    red: { red: 12, blue: 0 }, red2: { red: 5, blue: 0 },
+    blue: { red: 0, blue: 5 }, blue2: { red: 0, blue: 5 },
+    neutral: { red: 16, blue: 7 }, neutral2: { red: 7, blue: 15 }, center: { red: 10, blue: 10 },
+  });
+  assert.deepEqual([score.red, score.blue, score.ranking.red.end], [71, 42, 1]);
+  assert.equal(limitFor('achieve', card, 'red2.red'), 19);
+});
+
+test('Older Pinnacle cards retain their counts when new goal fields are added', () => {
+  const legacy = { values: {
+    'red.red': 2, 'red.roller': 'red', 'red.yellow': 1, 'neutral.blue': 1, 'neutral.yellow': 1,
+    'neutral.roller': 'blue', 'neutral.cup': 1, 'center.yellow': 2, 'solo.moved': 1,
+  }, stop: 7 };
+  const upgraded = cleanCard('achieve', 'driving', legacy);
+  assert.deepEqual(evaluate('achieve', 'driving', upgraded), evaluate('achieve', 'driving', legacy));
+  assert.equal(evaluate('achieve', 'driving', upgraded).total, 41);
+  assert.equal(upgraded.stop, 7);
+  upgraded.values['neutral2.yellow'] = 2;
+  upgraded.values['neutral2.roller'] = 'red';
+  assert.equal(evaluate('achieve', 'driving', upgraded).total, 51);
+});
+
+test('The prestart countdown is separate from match time and can be canceled between phases', () => {
+  const clock = new MatchClock(() => {}, false);
+  clearInterval(clock.interval);
+  clock.reset('achieve', 'alliance', false);
+  clock.toggle();
+  assert.equal(clock.status, 'countdown');
+  assert.equal(clock.remaining, 15);
+  assert.equal(clock.deadline, null);
+  assert.ok(clock.countdownLeft() > 2900 && clock.countdownLeft() <= 3000);
+  clock.countdownUntil = Date.now() - 1;
+  const start = clock.countdownUntil;
+  clock.tick();
+  assert.equal(clock.status, 'running');
+  assert.equal(clock.deadline, start + 15_000);
+  clock.deadline = Date.now() - 1;
+  clock.tick();
+  assert.equal(clock.status, 'break');
+  clock.toggle();
+  assert.equal(clock.remaining, 105);
+  clock.toggle();
+  assert.equal(clock.status, 'break');
+  assert.equal(clock.countdownLeft(), 0);
+});
+
+test('pasted rosters deduplicate and desk queue follows field assignments', () => {
+  const event = makeEvent('engage', 'QA', { rounds: 2, fields: 2, start: '08:30' });
+  const { teams, skipped } = parseRoster('101a, Bolts\n202B\n303C\tRobits\n404D, Move\n101A', []);
+  assert.equal(skipped, 1);
+  assert.equal(teams.length, 4);
+  assert.equal(teams[0].number, '101A');
+  assert.equal(teams[2].name, 'Robits');
+  assert.throws(() => parseRoster('<invalid>', []));
+  event.teams.push(...teams);
+  event.matches = createSchedule(event);
+  const match = nextMatch(event, 2);
+  assert.equal(match.field, 2);
+  const card = blankCard('engage', 'alliance');
+  card.values['bag.4.yellow'] = 1;
+  match.results.push({ card, calls: {}, at: Date.now(), note: '' });
+  assert.equal(matchPoints('engage', match, match).total, 50);
+  assert.notEqual(nextMatch(event, 2).id, match.id);
+});

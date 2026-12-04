@@ -167,6 +167,12 @@ export function refreshClock(root, clock) {
   if (formatted !== time.textContent) time.textContent = formatted;
   const label = clock.phaseLabel();
   if (phase.textContent !== label) phase.textContent = label;
+  const meter = root.querySelector('.timer-meter');
+  if (meter) {
+    const duration = clock.phases[clock.phase].seconds;
+    if (meter.max !== duration) meter.max = duration;
+    if (meter.value !== clock.remaining) meter.value = clock.remaining;
+  }
   time.classList.toggle('running', clock.status === 'running');
   time.classList.toggle('expiring', clock.status === 'running' && clock.remaining <= 10);
   const main = root.querySelector('[data-timer-button]');

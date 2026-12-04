@@ -1,4 +1,4 @@
-import { COLORS, GAMES, MODES, TIERS, ZONES, evaluate, goalName, limitFor } from './rules.mjs';
+import { BAGS, COLORS, GAMES, MODES, TIERS, ZONES, evaluate, goalName, limitFor } from './rules.mjs';
 import { escapeHTML, named, icon, button, toolbarIcon, segmentation, timeText } from './ui.mjs';
 import { scoreChanged } from './motion.mjs';
 
@@ -7,6 +7,7 @@ const FIELD_PHOTOS = {
   achieve: { file: 'pinnacle-field.webp', alt: 'Pinnacle field with red and blue alliance areas, posts and loaders', width: 1000, height: 1000 },
 };
 const PROGRAMS = Object.fromEntries(Object.entries(GAMES).map(([key, game]) => [key, game.name]));
+const BAG_CAPACITY = Object.values(BAGS).reduce((total, count) => total + count, 0);
 
 function gameHeading(game) {
   const item = GAMES[game];
@@ -14,12 +15,14 @@ function gameHeading(game) {
   const image = `./assets/${photo.file}`;
   return `<header class="game-heading ${game}">
     <div class="game-name">
+      <p class="workspace-label">Practice scorecard</p>
+      <h1>${item.title}</h1>
       ${segmentation(PROGRAMS, game, 'game', 'Game')}
-      <h1 id="game-title">${item.title}</h1>
       <a class="manual-link" href="${item.manual}" target="_blank" rel="noopener">${icon('book')} Game manual</a>
     </div>
     <a class="field-photo" href="${image}" target="_blank" rel="noopener" aria-label="Open full-size ${item.title} field image">
       <img src="${image}" alt="${photo.alt}" width="${photo.width}" height="${photo.height}">
+      <span>Field reference ${icon('expand')}</span>
     </a>
   </header>`;
 }
@@ -43,7 +46,9 @@ const parkLabel = (side, text) => `<span class="bag-dot ${side}"></span>${text}`
 
 function engageScore(card, mode, score) {
   return `<section class="panel">
-    <div class="panel-head between"><div><h2>Bean bags</h2><p>Count each bag at its highest scoring tier.</p></div><span class="bags-count" data-score="bags">${score.bags} / 38</span></div>
+    <div class="panel-head between"><div><h2>Bean bags</h2><p>Count each bag at its highest scoring tier.</p></div>
+      <label class="bag-inventory"><span>Bags counted <b data-score="bags">${score.bags} / ${BAG_CAPACITY}</b></span>
+        <progress data-bag-inventory max="${BAG_CAPACITY}" value="${score.bags}"></progress></label></div>
     <table class="score-table">
       <thead><tr><th scope="col">Goal tier</th>${COLORS.map(color => `<th scope="col" data-bag-color="${color}"><span class="bag-dot ${color}"></span>${named(color)}</th>`).join('')}<th scope="col">Pts</th></tr></thead>
       <tbody>${TIERS.map(({ label, points }, index) => `<tr>
@@ -120,19 +125,21 @@ function summary(game, mode, card, score, timer, context, sound) {
   const shared = mode === 'alliance' && game === 'engage';
   const stopField = mode !== 'alliance' || (game === 'engage' && context?.showStop);
   return `<section class="match-bar" aria-label="Match score and timer">
+    <h2>Match control</h2>
     <div class="match-points" aria-live="polite" aria-atomic="true">
       ${duel ? `<div class="red-text"><span>Red</span><strong data-score="red">${score.red}</strong></div>
         <div class="blue-text"><span>Blue</span><strong data-score="blue">${score.blue}</strong></div>`
         : `<div><span>${shared ? 'Shared score' : 'Score'}</span><strong data-score="total">${score.total}</strong></div>`}
     </div>
     <div class="match-timer">
-      <div class="timer-readout"><div class="timer-value" data-time>${timeText(timer.remaining)}</div><div class="timer-phase" data-phase role="status"></div></div>
+      <div class="timer-readout">
+        <div class="timer-value" data-time>${timeText(timer.remaining)}</div><div class="timer-phase" data-phase role="status"></div>
+        <progress class="timer-meter" max="${timer.phases[timer.phase].seconds}" value="${timer.remaining}" aria-hidden="true"></progress>
+      </div>
       <div class="timer-actions">
         ${button('Start timer', 'timer-main', 'play', 'tinted', 'data-timer-button')}
         ${toolbarIcon('Reset timer', 'timer-reset', 'reset')}
-        <div class="timer-tools">
-          ${toolbarIcon(sound ? 'Mute timer' : 'Unmute timer', 'timer-sound', sound ? 'volume' : 'muted')}
-        </div>
+        ${toolbarIcon(sound ? 'Mute timer' : 'Unmute timer', 'timer-sound', sound ? 'volume' : 'muted')}
       </div>
     </div>
     <div class="match-save">${stopField ? `<label class="stop-field">Stop time <input type="number" min="0" max="60" data-stop value="${card.stop}"> s left</label>` : ''}
@@ -144,12 +151,16 @@ export function scoreView(game, mode, card, timer, context, sound) {
   const score = evaluate(game, mode, card);
   const heading = context ? `<div class="context"><div><h1>${escapeHTML(context.title)}</h1><p>${escapeHTML(context.subtitle)}</p></div>
     ${button(context.kind === 'history' ? 'Back to history' : 'Back to event', 'back-context', 'arrow', 'small')}</div>` : gameHeading(game);
-  return `${heading}<div class="score-toolbar">
-    ${context ? `<b class="section-label">${MODES[mode]}</b>` : segmentation(MODES, mode, 'mode', 'Match type')}
-    <div class="actions">${context ? '' : button('Teams', 'practice-teams')}${button('Undo', 'undo-score', '', 'ghost', 'data-score-undo disabled')}${button('Reset card', 'reset-score', '', 'ghost')}</div>
-  </div>
+  return `${heading}<div class="score-workspace">
     ${summary(game, mode, card, score, timer, context, sound)}
-    ${game === 'engage' ? engageScore(card, mode, score) : achieveScore(card, mode, score)}`;
+    <div class="score-entry">
+      <div class="score-toolbar">
+        ${context ? `<b class="section-label">${MODES[mode]}</b>` : segmentation(MODES, mode, 'mode', 'Match type')}
+        <div class="actions">${context ? '' : button('Teams', 'practice-teams', 'teams')}${button('Undo', 'undo-score', 'undo', 'ghost', 'data-score-undo disabled')}${button('Reset card', 'reset-score', '', 'ghost')}</div>
+      </div>
+      ${game === 'engage' ? engageScore(card, mode, score) : achieveScore(card, mode, score)}
+    </div>
+  </div>`;
 }
 
 export function renderCounters(game, mode, card) {
@@ -160,10 +171,12 @@ export function renderCounters(game, mode, card) {
 export function refreshScore(root, game, mode, card, activeInput = null) {
   const score = evaluate(game, mode, card);
   const values = {
-    ...score, bags: `${score.bags} / 38`,
+    ...score, bags: `${score.bags} / ${BAG_CAPACITY}`,
     redBonus: score.ranking ? `${score.ranking.red.auto + score.ranking.red.end} RP` : '',
     blueBonus: score.ranking ? `${score.ranking.blue.auto + score.ranking.blue.end} RP` : '',
   };
+  const inventory = root.querySelector('[data-bag-inventory]');
+  if (inventory) inventory.value = score.bags;
   score.tiers?.forEach((points, index) => { values[`tier${index}`] = points; });
   for (const node of root.querySelectorAll('[data-score]')) {
     const value = String(values[node.dataset.score]);

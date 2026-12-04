@@ -9,6 +9,7 @@ import { MatchClock, countdownView, refreshClock } from './timer.mjs';
 import { controllerButton, hostController, pairingPanel, startPhoneController } from './controller.mjs';
 import { showFieldDisplay } from './field-display.mjs';
 import { displayPublisher } from './display-sharing.mjs';
+import { participantPublisher } from './participant-sharing.mjs';
 import { enterView } from './motion.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -40,6 +41,7 @@ const draftKey = () => context?.key ?? `practice:${gameKey()}:${modeKey()}`;
 const scorecard = () => cleanCard(gameKey(), modeKey(), state.drafts[draftKey()] ?? context?.original?.card);
 const activeEvent = () => state.events.find(event => event.id === state.active) ?? state.events.at(-1);
 const byId = (entries, id) => entries.find(entry => entry.id === id);
+const participantShare = participantPublisher(id => byId(state.events, id));
 const labelAttr = value => escapeHTML(value ?? '');
 const cleanText = (value, length) => String(value ?? '').trim().slice(0, length);
 const options = (map, selected) => Object.entries(map).map(([key, label]) => `<option value="${labelAttr(key)}" ${key === selected ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('');
@@ -104,6 +106,7 @@ function render({ moveFocus = false, preserve = false } = {}) {
     enterView(root);
   }
   phoneHost.wake();
+  participantShare.refresh();
 }
 
 function go(view, clear = true) {
@@ -155,7 +158,7 @@ function syncClock(relay, refreshSchedule = false) {
 }
 
 function controlSnapshot() {
-  const blocked = modal.open && !modal.querySelector('[data-pair-status], [data-display-share]');
+  const blocked = modal.open && !modal.querySelector('[data-pair-status], [data-display-share], [data-participants-share]');
   if (page !== 'score') {
     const event = page === 'event' ? activeEvent() : null;
     const pending = event && nextMatch(event, deskField);
@@ -704,6 +707,29 @@ async function shareDisplays() {
   }
 }
 
+async function shareParticipants() {
+  const event = activeEvent();
+  const trigger = root.querySelector('[data-action="share-participants"]');
+  if (!event || trigger?.disabled) return;
+  if (trigger) trigger.disabled = true;
+  try {
+    const room = await participantShare.share(event);
+    if (activeEvent()?.id !== event.id || page !== 'event' || modal.open) return;
+    const url = labelAttr(room.url);
+    dialog('Share with participants', `<div class="pair-grid" data-participants-share>
+      <div class="pair-image"><img class="pair-qr" src="${labelAttr(room.qr)}" width="185" height="185" alt="Participant link QR code"></div>
+      <div class="share-controls"><p>Anyone with the link can see the schedule and rankings for ${escapeHTML(event.name)}. Keep this desk open and online to send updates.</p>
+        <label class="field">Participant link <input readonly data-participant-url value="${url}"></label>
+        <div class="actions">${button('Copy link', 'copy-participant-link', 'link', 'small tinted')}
+          <a class="button small" href="${url}" target="_blank" rel="noopener">Open participant view</a></div>
+      </div></div>`, null, '', `<span class="modal-extra">${button('Stop sharing', 'stop-participants', '', 'danger ghost', `data-id="${labelAttr(event.id)}"`)}</span>`);
+  } catch (error) {
+    notify(error.message || 'Could not create a participant link.');
+  } finally {
+    if (trigger) trigger.disabled = false;
+  }
+}
+
 function setTeamStatus(team, field, value) {
   if (!team) throw new Error('This team is no longer in the event.');
   if (team[field] === value) return;
@@ -768,6 +794,17 @@ const handlers = {
   },
   'stop-display': async () => {
     try { await displayShare.stop(); hideModal(); notify('Display sharing ended'); }
+    catch (error) { notify(error.message || 'Could not stop sharing. Try again.'); }
+  },
+  'share-participants': shareParticipants,
+  'copy-participant-link': async () => {
+    const field = modal.querySelector('[data-participant-url]');
+    if (!field) return;
+    try { await navigator.clipboard.writeText(field.value); notify('Participant link copied'); }
+    catch { field.select(); }
+  },
+  'stop-participants': async data => {
+    try { await participantShare.stop(data.id); hideModal(); notify('Participant sharing ended'); }
     catch (error) { notify(error.message || 'Could not stop sharing. Try again.'); }
   },
   awards: () => setAwards(awardsEvent !== activeEvent()?.id),

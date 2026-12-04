@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f5f4">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Schedule and rankings · FieldDesk</title>
+  <link rel="icon" href="./assets/fielddesk.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./participant-view.mjs"></script>
+</head>
+<body class="participant-body">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <main id="main-content" class="page participant-page" tabindex="-1">
+    <header class="participant-heading">
+      <p class="participant-brand brand">FieldDesk</p>
+      <h1 id="participant-event">Schedule and rankings</h1>
+      <p id="participant-status" class="participant-status" role="status">Connecting to the scoring desk…</p>
+    </header>
+    <nav class="participant-jumps" aria-label="Participant sections" hidden>
+      <button type="button" class="button" data-section="participant-schedule">Schedule</button>
+      <button type="button" class="button" data-section="participant-rankings">Rankings</button>
+    </nav>
+    <div class="participant-layout" hidden>
+      <section class="panel">
+        <div class="panel-head"><h2 id="participant-schedule" tabindex="-1">Schedule</h2></div>
+        <div class="participant-table" data-schedule role="region" aria-labelledby="participant-schedule" tabindex="0"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head between"><h2 id="participant-rankings" tabindex="-1">Rankings</h2>
+          <div class="segmented" role="group" aria-label="Ranking type">
+            <button type="button" data-rankings="match" aria-pressed="true">Match</button>
+            <button type="button" data-rankings="skills" aria-pressed="false">Skills</button>
+          </div>
+        </div>
+        <div class="participant-table" data-standings role="region" aria-labelledby="participant-rankings" tabindex="0"></div>
+      </section>
+    </div>
+    <noscript>Enable JavaScript to see the event schedule and rankings.</noscript>
+  </main>
+</body>
+</html>

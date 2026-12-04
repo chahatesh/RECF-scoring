@@ -215,6 +215,7 @@ function playoffsView(event) {
 export function eventView(events, event, tab, field = 0, awards = false) {
   const title = `<header class="event-heading between"><h1>Competition</h1>
     <div class="heading-actions">${eventChampion(event) ? button(awards ? 'End awards' : 'Show awards', 'awards', 'trophy') : ''}
+    ${event ? button('Participant link', 'share-participants', 'link') : ''}
     ${event ? button('Export', 'event-export', 'download') : button('Import backup', 'event-import', 'upload')}
     ${button('New event', 'new-event', 'plus', 'primary')}</div></header>`;
   if (!event) {

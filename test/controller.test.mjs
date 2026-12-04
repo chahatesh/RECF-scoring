@@ -7,6 +7,7 @@ import { memoryRooms } from '../server/rooms.mjs';
 import { blankCard, cleanCard, evaluate, limitFor } from '../dist/rules.mjs';
 import { createSchedule, makeEvent, matchPoints, nextMatch, parseRoster } from '../dist/event.mjs';
 import { MatchClock } from '../dist/timer.mjs';
+import { participantSchedule } from '../dist/participant-sharing.mjs';
 
 test('pairing isolates host and phone, confirms duplicate commands once, and revokes access', async t => {
   const app = siteServer({ store: memoryRooms() });
@@ -104,6 +105,66 @@ test('a display link serves multiple viewers and can only be updated or stopped 
   assert.equal(Object.hasOwn(update, 'event'), false);
   assert.equal((await post('display-close', desk))[0], 200);
   assert.equal((await post('display-read', viewer))[0], 404);
+});
+
+test('participant links publish only the event schedule and rankings to independent viewers', async t => {
+  const publicOrigin = 'https://fielddesk.example';
+  const app = siteServer({ env: { FIELDDESK_ORIGIN: publicOrigin }, store: memoryRooms() });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => app.close());
+  const base = `http://127.0.0.1:${app.address().port}`;
+  async function post(action, body) {
+    const response = await fetch(`${base}/api/remote/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: publicOrigin }, body: JSON.stringify(body),
+    });
+    return [response.status, await response.json()];
+  }
+
+  const event = makeEvent('engage', 'Robotics day', { start: '09:00', rounds: 2 });
+  event.teams = parseRoster('100A, Circuit Breakers\n200B, Bolts', []).teams;
+  event.matches = createSchedule(event);
+  const initial = participantSchedule(event);
+  assert.deepEqual(initial.ranks, []);
+  assert.equal(initial.matches[0].time, '9:00 AM');
+  const { id: teamId } = event.teams[0];
+  const [created, room] = await post('participants-create', { snapshot: { total: 100 }, event: { ...initial,
+    officials: ['Unshared data'], teams: { ...initial.teams, [teamId]: { ...initial.teams[teamId], checked: true } },
+    matches: initial.matches.map(match => ({ ...match, score: 100, note: 'Unshared note' })),
+  } });
+  assert.equal(created, 201);
+  const url = new URL(room.url);
+  assert.equal(url.origin, publicOrigin);
+  assert.equal(url.pathname, '/participants');
+  assert.match(room.qr, /^data:image\//);
+  assert.equal((await fetch(`${base}${url.pathname}`)).status, 200);
+  const [code, token] = url.hash.slice(1).split('.');
+  const viewer = { code, token };
+  const desk = { code, token: room.token };
+  assert.notEqual(token, room.token);
+  for (const [status, data] of await Promise.all([post('participants-read', viewer), post('participants-read', viewer)])) {
+    assert.equal(status, 200);
+    assert.deepEqual(data, { online: true, eventRevision: 1, event: initial });
+  }
+  for (const action of ['participants-sync', 'participants-close', 'display-read', 'join']) {
+    assert.equal((await post(action, viewer))[0], 404);
+  }
+  assert.equal((await post('participants-read', desk))[0], 404);
+  assert.equal((await post('participants-sync', { ...desk, event: { ...initial, id: randomUUID() } }))[0], 400);
+
+  const card = blankCard(event.game, 'alliance');
+  card.values['bag.1.red'] = 1;
+  event.matches[0].results.push({ at: Date.now(), card, calls: {}, note: 'Desk note' });
+  const updated = participantSchedule(event);
+  assert.equal(updated.matches[0].status, 'complete');
+  assert.equal(updated.ranks[0][2], 5);
+  assert.equal((await post('participants-sync', { ...desk, event: updated }))[0], 200);
+  const [, change] = await post('participants-read', { ...viewer, eventRevision: 1 });
+  assert.deepEqual(change.event, updated);
+  const [, current] = await post('participants-read', { ...viewer, eventRevision: 2 });
+  assert.deepEqual(current, { online: true, eventRevision: 2 });
+  assert.equal((await post('participants-close', desk))[0], 200);
+  assert.equal((await post('participants-read', viewer))[0], 404);
 });
 
 test('Pinnacle calculates autonomous points, rejects a foul, and retains legacy awards', () => {

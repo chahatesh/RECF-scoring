@@ -606,6 +606,34 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
 .info-copy li + li { margin-top: 4px; }
 .info-copy p a { text-decoration: underline; text-underline-offset: 3px; }
 .info-copy :target { color: var(--blue-hover); }
+.participant-body { background: #f3f5f4; }
+.participant-page { padding-top: clamp(14px, 3vw, 36px); }
+.participant-heading { padding: clamp(14px, 2.7vw, 30px); border-top: 4px solid var(--yellow); border-radius: 4px; background: var(--console); color: var(--white); }
+.participant-brand { color: var(--white); font-size: 1.25rem; }
+.participant-brand::before { width: 25px; height: 25px; }
+.participant-heading h1 { margin-block: 9px 7px; font: 700 clamp(2.125rem, 6vw, 4.75rem)/.98 var(--display); overflow-wrap: anywhere; }
+.participant-status { font-size: .875rem; color: var(--console-muted); }
+.participant-status[data-connection="live"] { color: var(--yellow); }
+.participant-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; gap: 15px; margin-top: 15px; }
+.participant-layout .panel { overflow: hidden; }
+.participant-layout .panel-head { min-height: 64px; padding: 11px 16px; }
+.participant-layout .panel-head h2 { font-size: 1.75rem; scroll-margin-top: 12px; }
+.participant-layout .arena-table { font-size: .9375rem; }
+.participant-layout .arena-table thead th { font-size: .8125rem; }
+.participant-layout .arena-table th, .participant-layout .arena-table td { padding: 9px 10px; vertical-align: middle; }
+.participant-layout .arena-table tbody small { font-size: .8125rem; }
+.participant-layout .arena-table tbody tr:nth-child(even) { background: var(--wash); }
+.participant-layout .badge { display: inline-block; font-size: .75rem; text-align: center; white-space: normal; }
+.participant-table { max-height: 65vh; overflow: auto; }
+.participant-table:focus-visible { outline-offset: -2px; }
+.participant-jumps { display: none; }
+@media (max-width: 720px) {
+  .participant-layout { grid-template-columns: minmax(0, 1fr); margin-top: 9px; }
+  .participant-jumps { display: flex; gap: 6px; margin-top: 10px; }
+  .participant-table { max-height: 55vh; }
+  .participant-layout .arena-table th, .participant-layout .arena-table td { padding: 7px 6px; }
+  .participant-layout .arena-table td { white-space: normal; }
+}
 @media (min-width: 781px) {
   .arena { height: 100dvh; }
   .arena-layout { align-items: stretch; min-height: 0; }

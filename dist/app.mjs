@@ -6,9 +6,11 @@ import { scoreView, refreshScore } from './score-view.mjs';
 import { eventView, historyEntries, historyView, teamNumbers } from './event-view.mjs';
 import { FIELD_DISPLAY, download, exportScores, isWorkspaceUpdate, loadState, readBackup, saveState } from './storage.mjs';
 import { MatchClock, countdownView, refreshClock } from './timer.mjs';
+import { bindTimeline, recordTimedScore, timelineView, validTimeline } from './score-timeline.mjs';
 import { controllerButton, hostController, pairingPanel, startPhoneController } from './controller.mjs';
 import { showFieldDisplay } from './field-display.mjs';
 import { displayPublisher } from './display-sharing.mjs';
+import { participantPublisher } from './participant-sharing.mjs';
 import { enterView } from './motion.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -28,6 +30,9 @@ let toastTimeout;
 let updateCountdown;
 let renderedView;
 let awardsEvent;
+let recordedRun;
+let timedSamples = [];
+let scoreChangedDuringRun = false;
 const undoStacks = new Map();
 const historyFilters = { game: '', kind: '' };
 const clock = new MatchClock(syncClock, state.sound);
@@ -40,6 +45,7 @@ const draftKey = () => context?.key ?? `practice:${gameKey()}:${modeKey()}`;
 const scorecard = () => cleanCard(gameKey(), modeKey(), state.drafts[draftKey()] ?? context?.original?.card);
 const activeEvent = () => state.events.find(event => event.id === state.active) ?? state.events.at(-1);
 const byId = (entries, id) => entries.find(entry => entry.id === id);
+const participantShare = participantPublisher(id => byId(state.events, id));
 const labelAttr = value => escapeHTML(value ?? '');
 const cleanText = (value, length) => String(value ?? '').trim().slice(0, length);
 const options = (map, selected) => Object.entries(map).map(([key, label]) => `<option value="${labelAttr(key)}" ${key === selected ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('');
@@ -104,6 +110,7 @@ function render({ moveFocus = false, preserve = false } = {}) {
     enterView(root);
   }
   phoneHost.wake();
+  participantShare.refresh();
 }
 
 function go(view, clear = true) {
@@ -148,14 +155,35 @@ function relayDisplay(refreshSchedule = false) {
 
 function syncClock(relay, refreshSchedule = false) {
   if (page === 'score') {
+    if (clock.run !== recordedRun) {
+      recordedRun = clock.run;
+      timedSamples = [];
+      scoreChangedDuringRun = false;
+    }
+    if (!timedSamples.length && clock.status === 'running') {
+      recordTimedScore(timedSamples, 0, evaluate(gameKey(), modeKey(), scorecard()));
+    }
     refreshClock(root, clock);
     updateCountdown?.(clock.countdownLeft());
   }
   if (relay) { relayDisplay(refreshSchedule); phoneHost.wake(); }
 }
 
+function trackScore(score) {
+  if (recordedRun !== clock.run || !timedSamples.length || !['running', 'paused', 'break'].includes(clock.status)) return;
+  if (recordTimedScore(timedSamples, clock.elapsedSeconds, score)) scoreChangedDuringRun = true;
+}
+
+function resultTimeline() {
+  if (recordedRun === clock.run && scoreChangedDuringRun) {
+    return { through: Math.max(clock.elapsedSeconds, timedSamples.at(-1)[0]), samples: [...timedSamples] };
+  }
+  const prior = context?.original?.timeline;
+  return validTimeline(prior, gameKey(), modeKey()) ? prior : undefined;
+}
+
 function controlSnapshot() {
-  const blocked = modal.open && !modal.querySelector('[data-pair-status], [data-display-share]');
+  const blocked = modal.open && !modal.querySelector('[data-pair-status], [data-display-share], [data-participants-share]');
   if (page !== 'score') {
     const event = page === 'event' ? activeEvent() : null;
     const pending = event && nextMatch(event, deskField);
@@ -252,6 +280,7 @@ function undoScore() {
   if (!card) return;
   card.stop = scorecard().stop;
   state.drafts[draftKey()] = card;
+  trackScore(evaluate(gameKey(), modeKey(), card));
   render({ preserve: true });
   persist('Last score change undone');
 }
@@ -267,7 +296,7 @@ function changeCard(key, nextValue, activeInput = null) {
   if (!changed) return;
   rememberScore(previous);
   state.drafts[draftKey()] = card;
-  refreshScore(root, game, mode, card, activeInput);
+  trackScore(refreshScore(root, game, mode, card, activeInput));
   updateUndo();
   persist();
   relayDisplay();
@@ -463,6 +492,8 @@ function commitScore(input) {
     if (call && Object.hasOwn(CALLS, call.status) && call.status !== 'clear') calls[id] = { status: call.status, rule: cleanText(call.rule, 50) };
   }
   const result = { card: scorecard(), at: Date.now(), note: cleanText(input.note, 500), calls };
+  const timeline = resultTimeline();
+  if (timeline) result.timeline = timeline;
   if (!attached || attached.kind === 'history') {
     const existing = attached && byId(state.history, attached.id);
     const team = cleanText(input.team ?? existing?.team, 80);
@@ -506,14 +537,17 @@ function saveResult() {
   }).join('')}</div>`;
   const initialTeam = attached?.team || '';
   const scoreText = score.total === undefined ? `Red ${score.red} · Blue ${score.blue}` : `${score.total} points`;
-  const content = `<div class="review-score"><strong>${scoreText}</strong>${attached ? `<span>${escapeHTML(attached.subtitle)}</span>` : ''}</div>` + (forPractice
+  const timeline = resultTimeline();
+  const timedScores = timeline ? timelineView(timeline) : '<p>Enter score changes while the match clock is active to record score over time.</p>';
+  const content = `<div class="review-score"><strong>${scoreText}</strong>${attached ? `<span>${escapeHTML(attached.subtitle)}</span>` : ''}</div>${timedScores}` + (forPractice
     ? field('Team or label (optional)', `<input name="team" maxlength="80" value="${labelAttr(initialTeam)}" placeholder="Practice run">`) : callFields)
     + field('Notes (optional)', `<textarea name="note" maxlength="500" placeholder="Add a note about the match">${escapeHTML(original?.note)}</textarea>`);
-  dialog(attached?.editing ? 'Review score changes' : 'Review match result', content, values => {
+  const form = dialog(attached?.editing ? 'Review score changes' : 'Review match result', content, values => {
     const calls = Object.fromEntries((attached?.teamIds ?? []).map(id => [id, { status: values.get(`call-${id}`), rule: values.get(`rule-${id}`) }]));
     commitScore({ calls, note: values.get('note'), team: values.get('team'), advance: values.get('advance') === '1' });
   }, attached?.editing ? 'Save changes' : 'Save result', canAdvance()
     ? '<span class="modal-extra"><button type="submit" class="button tinted" name="advance" value="1">Save &amp; next</button></span>' : '');
+  bindTimeline(form, timeline);
 }
 
 function setupPlayoffs(event) {
@@ -601,12 +635,15 @@ function resultDialog(entry) {
       return `${goalName(zone, index)} ${points.total ?? `${points.red} R / ${points.blue} B`}`;
     })).join(' · ');
   const rp = entry.points.redRP ? `<p>Red RP ${Object.values(entry.points.redRP).reduce((tot, value) => tot + value, 0)} · Blue RP ${Object.values(entry.points.blueRP).reduce((tot, value) => tot + value, 0)}</p>` : '';
+  const timeline = validTimeline(entry.result.timeline, entry.game, entry.mode) ? entry.result.timeline : undefined;
   const content = `<div class="between">${badge(GAMES[entry.game].name)}<time class="tiny-note" datetime="${new Date(entry.result.at).toISOString()}">${dateText(entry.result.at)}</time></div>
     <h3>${points}</h3><p>${escapeHTML(entry.teams || MODES[entry.mode])}</p><p>${breakdown}</p>${rp}
     ${entry.result.card.stop ? `<p>${entry.result.card.stop}s left at stop</p>` : ''}
-    ${calls ? `<p>${escapeHTML(calls)}</p>` : ''}${entry.result.note ? `<p>${escapeHTML(entry.result.note)}</p>` : ''}`;
+    ${calls ? `<p>${escapeHTML(calls)}</p>` : ''}${entry.result.note ? `<p>${escapeHTML(entry.result.note)}</p>` : ''}
+    ${timelineView(timeline)}`;
   const detail = `data-kind="${entry.kind}" data-id="${entry.id}" data-event="${entry.eventId ?? ''}"`;
-  dialog(entry.label, content, null, '', canEdit ? button('Edit scorecard', 'edit-detail', 'edit', 'tinted', detail) : '');
+  const form = dialog(entry.label, content, null, '', canEdit ? button('Edit scorecard', 'edit-detail', 'edit', 'tinted', detail) : '');
+  bindTimeline(form, timeline);
 }
 
 function findHistory(data) {
@@ -704,6 +741,29 @@ async function shareDisplays() {
   }
 }
 
+async function shareParticipants() {
+  const event = activeEvent();
+  const trigger = root.querySelector('[data-action="share-participants"]');
+  if (!event || trigger?.disabled) return;
+  if (trigger) trigger.disabled = true;
+  try {
+    const room = await participantShare.share(event);
+    if (activeEvent()?.id !== event.id || page !== 'event' || modal.open) return;
+    const url = labelAttr(room.url);
+    dialog('Share with participants', `<div class="pair-grid" data-participants-share>
+      <div class="pair-image"><img class="pair-qr" src="${labelAttr(room.qr)}" width="185" height="185" alt="Participant link QR code"></div>
+      <div class="share-controls"><p>Anyone with the link can see the schedule, rankings, and saved match scores for ${escapeHTML(event.name)}. Keep this desk open and online to send updates.</p>
+        <label class="field">Participant link <input readonly data-participant-url value="${url}"></label>
+        <div class="actions">${button('Copy link', 'copy-participant-link', 'link', 'small tinted')}
+          <a class="button small" href="${url}" target="_blank" rel="noopener">Open participant view</a></div>
+      </div></div>`, null, '', `<span class="modal-extra">${button('Stop sharing', 'stop-participants', '', 'danger ghost', `data-id="${labelAttr(event.id)}"`)}</span>`);
+  } catch (error) {
+    notify(error.message || 'Could not create a participant link.');
+  } finally {
+    if (trigger) trigger.disabled = false;
+  }
+}
+
 function setTeamStatus(team, field, value) {
   if (!team) throw new Error('This team is no longer in the event.');
   if (team[field] === value) return;
@@ -768,6 +828,17 @@ const handlers = {
   },
   'stop-display': async () => {
     try { await displayShare.stop(); hideModal(); notify('Display sharing ended'); }
+    catch (error) { notify(error.message || 'Could not stop sharing. Try again.'); }
+  },
+  'share-participants': shareParticipants,
+  'copy-participant-link': async () => {
+    const field = modal.querySelector('[data-participant-url]');
+    if (!field) return;
+    try { await navigator.clipboard.writeText(field.value); notify('Participant link copied'); }
+    catch { field.select(); }
+  },
+  'stop-participants': async data => {
+    try { await participantShare.stop(data.id); hideModal(); notify('Participant sharing ended'); }
     catch (error) { notify(error.message || 'Could not stop sharing. Try again.'); }
   },
   awards: () => setAwards(awardsEvent !== activeEvent()?.id),

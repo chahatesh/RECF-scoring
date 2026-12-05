@@ -7,6 +7,9 @@ import { memoryRooms } from '../server/rooms.mjs';
 import { blankCard, cleanCard, evaluate, limitFor } from '../dist/rules.mjs';
 import { createSchedule, makeEvent, matchPoints, nextMatch, parseRoster } from '../dist/event.mjs';
 import { MatchClock } from '../dist/timer.mjs';
+import { participantSchedule } from '../dist/participant-sharing.mjs';
+import { recordTimedScore, scoreAt, timelineCheckpoints, validTimeline } from '../dist/score-timeline.mjs';
+import { readBackup } from '../dist/storage.mjs';
 
 test('pairing isolates host and phone, confirms duplicate commands once, and revokes access', async t => {
   const app = siteServer({ store: memoryRooms() });
@@ -106,6 +109,102 @@ test('a display link serves multiple viewers and can only be updated or stopped 
   assert.equal((await post('display-read', viewer))[0], 404);
 });
 
+test('participant links publish only the event schedule and rankings to independent viewers', async t => {
+  const publicOrigin = 'https://fielddesk.example';
+  const app = siteServer({ env: { FIELDDESK_ORIGIN: publicOrigin }, store: memoryRooms() });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => app.close());
+  const base = `http://127.0.0.1:${app.address().port}`;
+  async function post(action, body) {
+    const response = await fetch(`${base}/api/remote/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: publicOrigin }, body: JSON.stringify(body),
+    });
+    return [response.status, await response.json()];
+  }
+
+  const event = makeEvent('engage', 'Robotics day', { start: '09:00', rounds: 2 });
+  event.teams = parseRoster('100A, Circuit Breakers\n200B, Bolts', []).teams;
+  event.matches = createSchedule(event);
+  const initial = participantSchedule(event);
+  assert.deepEqual(initial.ranks, []);
+  assert.equal(initial.matches[0].time, '9:00 AM');
+  const { id: teamId } = event.teams[0];
+  const [created, room] = await post('participants-create', { snapshot: { total: 100 }, event: { ...initial,
+    officials: ['Unshared data'], teams: { ...initial.teams, [teamId]: { ...initial.teams[teamId], checked: true } },
+    matches: initial.matches.map(match => ({ ...match, score: 100, note: 'Unshared note' })),
+  } });
+  assert.equal(created, 201);
+  const url = new URL(room.url);
+  assert.equal(url.origin, publicOrigin);
+  assert.equal(url.pathname, '/participants');
+  assert.match(room.qr, /^data:image\//);
+  assert.equal((await fetch(`${base}${url.pathname}`)).status, 200);
+  const [code, token] = url.hash.slice(1).split('.');
+  const viewer = { code, token };
+  const desk = { code, token: room.token };
+  assert.notEqual(token, room.token);
+  for (const [status, data] of await Promise.all([post('participants-read', viewer), post('participants-read', viewer)])) {
+    assert.equal(status, 200);
+    assert.deepEqual(data, { online: true, eventRevision: 1, event: initial });
+  }
+  for (const action of ['participants-sync', 'participants-close', 'display-read', 'join']) {
+    assert.equal((await post(action, viewer))[0], 404);
+  }
+  assert.equal((await post('participants-read', desk))[0], 404);
+  assert.equal((await post('participants-sync', { ...desk, event: { ...initial, id: randomUUID() } }))[0], 400);
+
+  const card = blankCard(event.game, 'alliance');
+  card.values['bag.1.red'] = 1;
+  const at = Date.now();
+  event.matches[0].results.push({ at, card, calls: {}, note: 'Desk note',
+    timeline: { through: 19, samples: [[0, 0], [7, 5]] } });
+  const updated = participantSchedule(event);
+  assert.equal(updated.matches[0].status, 'complete');
+  assert.equal(updated.ranks[0][2], 5);
+  assert.deepEqual(updated.matches[0].result, { at, points: [5], timeline: { through: 19, samples: [[0, 0], [15, 5], [19, 5]] } });
+  const withPrivateFields = { ...updated, matches: updated.matches.map(match => match.result ? {
+    ...match, result: { ...match.result, note: 'Desk note', card, timeline: { ...match.result.timeline, scorer: 'Desk only' } },
+  } : match) };
+  assert.equal((await post('participants-sync', { ...desk, event: withPrivateFields }))[0], 200);
+  const [, change] = await post('participants-read', { ...viewer, eventRevision: 1 });
+  assert.deepEqual(change.event, updated);
+  const [, current] = await post('participants-read', { ...viewer, eventRevision: 2 });
+  assert.deepEqual(current, { online: true, eventRevision: 2 });
+  assert.equal((await post('participants-close', desk))[0], 200);
+  assert.equal((await post('participants-read', viewer))[0], 404);
+});
+
+test('score timelines keep the last entry in each second and preserve timed scores separately from the final result', () => {
+  const samples = [];
+  recordTimedScore(samples, 0, { red: 0, blue: 0 });
+  recordTimedScore(samples, 6, { red: 3, blue: 0 });
+  recordTimedScore(samples, 6, { red: 6, blue: 0 });
+  recordTimedScore(samples, 21, { red: 3, blue: 5 });
+  assert.equal(recordTimedScore(samples, 22, { red: 3, blue: 5 }), false);
+  const timeline = { through: 23, samples };
+  assert.equal(validTimeline(timeline, 'achieve', 'alliance'), true);
+  assert.deepEqual(scoreAt(timeline, 5), [0, 0, 0]);
+  assert.deepEqual(scoreAt(timeline, 20), [6, 6, 0]);
+  assert.deepEqual(timelineCheckpoints(timeline, 'achieve'), { through: 23, samples: [[0, 0, 0], [15, 6, 0], [23, 3, 5]] });
+
+  const event = makeEvent('achieve', 'Score review', { rounds: 2 });
+  event.teams = parseRoster('101A\n202B\n303C\n404D', []).teams;
+  event.matches = createSchedule(event);
+  const card = blankCard(event.game, 'alliance');
+  card.values['park.red1'] = 1;
+  const saved = { at: Date.now(), card, calls: {}, note: '' };
+  event.matches[0].results.push({ ...saved, timeline });
+  event.matches[1].results.push(saved);
+  const backup = () => readBackup(JSON.stringify({ format: 'fielddesk-event', version: 1, event }));
+  const restored = backup();
+  assert.deepEqual(restored.matches[0].results[0].timeline, timeline);
+  assert.equal(restored.matches[0].results[0].card.values['park.red1'], 1);
+  assert.equal(restored.matches[1].results[0].timeline, undefined);
+  event.matches[0].results[0].timeline = { ...timeline, through: 4 };
+  assert.equal(backup().matches[0].results[0].timeline, undefined);
+});
+
 test('Pinnacle calculates autonomous points, rejects a foul, and retains legacy awards', () => {
   const card = cleanCard('achieve', 'alliance', { values: { 'auto.red': 1 } });
   assert.equal(evaluate('achieve', 'alliance', card).ranking.red.auto, 1);
@@ -159,6 +258,7 @@ test('The prestart countdown is separate from match time and can be canceled bet
   clock.reset('achieve', 'alliance', false);
   clock.toggle();
   assert.equal(clock.status, 'countdown');
+  assert.equal(clock.elapsedSeconds, 0);
   assert.equal(clock.remaining, 15);
   assert.equal(clock.deadline, null);
   assert.ok(clock.countdownLeft() > 2900 && clock.countdownLeft() <= 3000);
@@ -170,11 +270,13 @@ test('The prestart countdown is separate from match time and can be canceled bet
   clock.deadline = Date.now() - 1;
   clock.tick();
   assert.equal(clock.status, 'break');
+  assert.equal(clock.elapsedSeconds, 15);
   clock.toggle();
   assert.equal(clock.remaining, 105);
   clock.toggle();
   assert.equal(clock.status, 'break');
   assert.equal(clock.countdownLeft(), 0);
+  assert.equal(clock.elapsedSeconds, 15);
 });
 
 test('pasted rosters deduplicate and desk queue follows field assignments', () => {

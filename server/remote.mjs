@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import qrcode from 'qrcode-generator';
 import { memoryRooms, postgresRooms } from './rooms.mjs';
+import { validTimeline } from '../dist/score-timeline.mjs';
 
 const SYMBOLS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SESSION_MS = 2 * 60 * 60 * 1000;
@@ -126,11 +127,23 @@ function participantEvent(event) {
     }
     return ids;
   };
+  function publicResult(result) {
+    if (!isObject(result) || !Number.isSafeInteger(result.at) || result.at < 0 || result.at > 8.64e15
+      || !Array.isArray(result.points) || result.points.length !== (event.game === 'engage' ? 1 : 2)
+      || !result.points.every(value => Number.isSafeInteger(value) && value >= 0)) reject(400, 'Invalid participant score.');
+    const timeline = result.timeline;
+    if (timeline !== undefined && (!validTimeline(timeline, event.game, 'alliance') || timeline.samples.length > 9)) {
+      reject(400, 'Invalid participant score timeline.');
+    }
+    return { at: result.at, points: result.points,
+      ...(timeline && { timeline: { through: timeline.through, samples: timeline.samples } }) };
+  }
   const matches = event.matches.map(match => {
     if (!isObject(match) || !Number.isInteger(match.field) || match.field < 1 || match.field > 4
       || !['scheduled', 'complete', 'waiting', 'bye'].includes(match.status)) reject(400, 'Invalid participant match.');
+    const result = match.status === 'complete' && match.result !== undefined ? publicResult(match.result) : undefined;
     return { label: cleanText(match.label, 42), field: match.field, time: cleanText(match.time, 12),
-      red: side(match.red), blue: side(match.blue), status: match.status };
+      red: side(match.red), blue: side(match.blue), status: match.status, ...(result && { result }) };
   });
   const ranking = row => {
     if (!Array.isArray(row) || !Number.isInteger(row[0]) || row[0] < 1 || row[0] > 128

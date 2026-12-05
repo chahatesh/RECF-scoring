@@ -1,5 +1,6 @@
 import { remote } from './controller.mjs';
-import { matchSlots, resolvePlayoff, slotTime, soloStandings, standings } from './event.mjs';
+import { matchPoints, matchSlots, resolvePlayoff, slotTime, soloStandings, standings } from './event.mjs';
+import { timelineCheckpoints } from './score-timeline.mjs';
 
 const STORAGE_KEY = 'fielddesk-participant-links-v1';
 const HEARTBEAT = 5000;
@@ -14,7 +15,12 @@ export function participantSchedule(event) {
     if (playoff) {
       status = playoff.bye ? 'bye' : playoff.winner ? 'complete' : playoff.ready ? 'scheduled' : 'waiting';
     }
-    return { label: match.label, field: match.field, time: slotTime(event, match), red, blue, status };
+    const saved = status === 'complete' ? match.results.at(-1) : undefined;
+    const points = saved && matchPoints(game, match, { red, blue }, saved);
+    const timeline = points && timelineCheckpoints(saved.timeline, game);
+    const result = points ? { at: saved.at, points: points.total === undefined ? [points.red, points.blue] : [points.total],
+      ...(timeline && { timeline }) } : undefined;
+    return { label: match.label, field: match.field, time: slotTime(event, match), red, blue, status, ...(result && { result }) };
   });
   const ranks = standings(event).filter(row => row.played).map((row, index) =>
     [index + 1, row.team.id, game === 'engage' ? row.avgScore : row.avgRP]);

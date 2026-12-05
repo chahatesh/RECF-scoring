@@ -1,5 +1,6 @@
 import { GAMES, MODES, cleanCard } from './rules.mjs';
 import { CALLS } from './event.mjs';
+import { validTimeline } from './score-timeline.mjs';
 
 const STORE = 'fielddesk-2026-v1';
 export const FIELD_DISPLAY = 'fielddesk-field-display-v1';
@@ -57,6 +58,7 @@ export function readBackup(raw) {
       assert(ids.has(id) && call && Object.hasOwn(CALLS, call.status) && textOK(call.rule, 50));
     }
     result.card = cleanCard(event.game, mode, result.card);
+    if (result.timeline !== undefined && !validTimeline(result.timeline, event.game, mode)) delete result.timeline;
   }
 
   const soloIds = new Set();

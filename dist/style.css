@@ -401,6 +401,16 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
 .form-error, .modal-body .form-error { font-size: 13px; font-weight: 700; color: var(--red-strong); }
 .review-score { display: grid; gap: 4px; color: var(--muted); padding: 10px 12px; background: var(--yellow-pale); border-radius: 6px; }
 .review-score strong { font-size: 20px; color: var(--ink); }
+.score-history { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--wash); }
+.score-history h3 { font: 700 1.375rem/1.1 var(--display); }
+.score-history-readout { display: flex; flex-wrap: wrap; gap: 7px; margin: 3px 0; }
+.score-history-readout > div { flex: 1; min-width: 62px; padding: 7px 10px; border-top: 3px solid var(--yellow); border-radius: 3px; background: var(--console); color: var(--white); }
+.score-history-readout dt { font-size: .875rem; color: var(--console-muted); }
+.score-history-readout dd { margin: 0; font: 700 1.875rem/1.1 var(--display); font-variant-numeric: tabular-nums; }
+.score-history input[type="range"] { min-height: 40px; margin: 0; padding: 0 7px; cursor: pointer; }
+.score-history summary, .participant-results summary { cursor: pointer; font-size: .875rem; }
+.score-history th, .score-history td { padding: 5px 9px; }
+.score-history table { background: var(--white); }
 .pair-grid { display: grid; grid-template-columns: 185px minmax(0, 1fr); gap: 13px; align-items: center; }
 .share-controls { display: grid; gap: 8px; min-width: 0; }
 .share-controls .field input { width: 100%; font-size: 12px; }
@@ -626,6 +636,15 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
 .participant-layout .badge { display: inline-block; font-size: .75rem; text-align: center; white-space: normal; }
 .participant-table { max-height: 65vh; overflow: auto; }
 .participant-table:focus-visible { outline-offset: -2px; }
+.participant-results { display: grid; gap: 9px; padding: 13px 15px 16px; border-top: 1px solid var(--line); }
+.participant-results h3 { font: 700 1.375rem/1.1 var(--display); }
+.participant-results .arena-message { padding: 0; }
+.participant-results [data-team-results] { overflow-x: auto; }
+.participant-results .arena-table td { white-space: normal; }
+.participant-results details { margin-top: 3px; }
+.participant-results summary { color: var(--blue-hover); }
+.participant-results ul { display: grid; gap: 3px; min-width: 90px; margin: 5px 0 0; padding: 0; list-style: none; font-size: .8125rem; }
+.participant-results li { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
 .participant-jumps { display: none; }
 @media (max-width: 720px) {
   .participant-layout { grid-template-columns: minmax(0, 1fr); margin-top: 9px; }

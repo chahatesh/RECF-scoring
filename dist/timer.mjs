@@ -19,6 +19,7 @@ export class MatchClock {
   reset(game = this.game, mode = this.mode, notify = true) {
     this.#sounds.cancel();
     this.#soundRequest++;
+    this.run = Symbol('match clock run');
     this.game = game;
     this.mode = mode;
     this.phases = phases(game, mode);
@@ -38,6 +39,13 @@ export class MatchClock {
 
   get finalPhase() {
     return this.phase + 1 === this.phases.length;
+  }
+
+  get elapsedSeconds() {
+    const earlier = this.phases.slice(0, this.phase).reduce((sum, phase) => sum + phase.seconds, 0);
+    const current = this.phases[this.phase].seconds;
+    const left = this.status === 'running' ? Math.ceil((this.deadline - Date.now()) / 1000) : this.remaining;
+    return earlier + current - Math.max(0, Math.min(current, left));
   }
 
   async playAwards() {

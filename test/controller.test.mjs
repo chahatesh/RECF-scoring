@@ -8,6 +8,8 @@ import { blankCard, cleanCard, evaluate, limitFor } from '../dist/rules.mjs';
 import { createSchedule, makeEvent, matchPoints, nextMatch, parseRoster } from '../dist/event.mjs';
 import { MatchClock } from '../dist/timer.mjs';
 import { participantSchedule } from '../dist/participant-sharing.mjs';
+import { recordTimedScore, scoreAt, timelineCheckpoints, validTimeline } from '../dist/score-timeline.mjs';
+import { readBackup } from '../dist/storage.mjs';
 
 test('pairing isolates host and phone, confirms duplicate commands once, and revokes access', async t => {
   const app = siteServer({ store: memoryRooms() });
@@ -154,17 +156,53 @@ test('participant links publish only the event schedule and rankings to independ
 
   const card = blankCard(event.game, 'alliance');
   card.values['bag.1.red'] = 1;
-  event.matches[0].results.push({ at: Date.now(), card, calls: {}, note: 'Desk note' });
+  const at = Date.now();
+  event.matches[0].results.push({ at, card, calls: {}, note: 'Desk note',
+    timeline: { through: 19, samples: [[0, 0], [7, 5]] } });
   const updated = participantSchedule(event);
   assert.equal(updated.matches[0].status, 'complete');
   assert.equal(updated.ranks[0][2], 5);
-  assert.equal((await post('participants-sync', { ...desk, event: updated }))[0], 200);
+  assert.deepEqual(updated.matches[0].result, { at, points: [5], timeline: { through: 19, samples: [[0, 0], [15, 5], [19, 5]] } });
+  const withPrivateFields = { ...updated, matches: updated.matches.map(match => match.result ? {
+    ...match, result: { ...match.result, note: 'Desk note', card, timeline: { ...match.result.timeline, scorer: 'Desk only' } },
+  } : match) };
+  assert.equal((await post('participants-sync', { ...desk, event: withPrivateFields }))[0], 200);
   const [, change] = await post('participants-read', { ...viewer, eventRevision: 1 });
   assert.deepEqual(change.event, updated);
   const [, current] = await post('participants-read', { ...viewer, eventRevision: 2 });
   assert.deepEqual(current, { online: true, eventRevision: 2 });
   assert.equal((await post('participants-close', desk))[0], 200);
   assert.equal((await post('participants-read', viewer))[0], 404);
+});
+
+test('score timelines keep the last entry in each second and preserve timed scores separately from the final result', () => {
+  const samples = [];
+  recordTimedScore(samples, 0, { red: 0, blue: 0 });
+  recordTimedScore(samples, 6, { red: 3, blue: 0 });
+  recordTimedScore(samples, 6, { red: 6, blue: 0 });
+  recordTimedScore(samples, 21, { red: 3, blue: 5 });
+  assert.equal(recordTimedScore(samples, 22, { red: 3, blue: 5 }), false);
+  const timeline = { through: 23, samples };
+  assert.equal(validTimeline(timeline, 'achieve', 'alliance'), true);
+  assert.deepEqual(scoreAt(timeline, 5), [0, 0, 0]);
+  assert.deepEqual(scoreAt(timeline, 20), [6, 6, 0]);
+  assert.deepEqual(timelineCheckpoints(timeline, 'achieve'), { through: 23, samples: [[0, 0, 0], [15, 6, 0], [23, 3, 5]] });
+
+  const event = makeEvent('achieve', 'Score review', { rounds: 2 });
+  event.teams = parseRoster('101A\n202B\n303C\n404D', []).teams;
+  event.matches = createSchedule(event);
+  const card = blankCard(event.game, 'alliance');
+  card.values['park.red1'] = 1;
+  const saved = { at: Date.now(), card, calls: {}, note: '' };
+  event.matches[0].results.push({ ...saved, timeline });
+  event.matches[1].results.push(saved);
+  const backup = () => readBackup(JSON.stringify({ format: 'fielddesk-event', version: 1, event }));
+  const restored = backup();
+  assert.deepEqual(restored.matches[0].results[0].timeline, timeline);
+  assert.equal(restored.matches[0].results[0].card.values['park.red1'], 1);
+  assert.equal(restored.matches[1].results[0].timeline, undefined);
+  event.matches[0].results[0].timeline = { ...timeline, through: 4 };
+  assert.equal(backup().matches[0].results[0].timeline, undefined);
 });
 
 test('Pinnacle calculates autonomous points, rejects a foul, and retains legacy awards', () => {
@@ -220,6 +258,7 @@ test('The prestart countdown is separate from match time and can be canceled bet
   clock.reset('achieve', 'alliance', false);
   clock.toggle();
   assert.equal(clock.status, 'countdown');
+  assert.equal(clock.elapsedSeconds, 0);
   assert.equal(clock.remaining, 15);
   assert.equal(clock.deadline, null);
   assert.ok(clock.countdownLeft() > 2900 && clock.countdownLeft() <= 3000);
@@ -231,11 +270,13 @@ test('The prestart countdown is separate from match time and can be canceled bet
   clock.deadline = Date.now() - 1;
   clock.tick();
   assert.equal(clock.status, 'break');
+  assert.equal(clock.elapsedSeconds, 15);
   clock.toggle();
   assert.equal(clock.remaining, 105);
   clock.toggle();
   assert.equal(clock.status, 'break');
   assert.equal(clock.countdownLeft(), 0);
+  assert.equal(clock.elapsedSeconds, 15);
 });
 
 test('pasted rosters deduplicate and desk queue follows field assignments', () => {

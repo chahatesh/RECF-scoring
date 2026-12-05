@@ -24,9 +24,7 @@ npm start
 
 ## Contribute
 
-1. [Fork the repository](https://github.com/chahatesh/RECF-scoring/fork) and create a branch in your fork.
-2. Make your change and run `npm test`.
-3. [Open a pull request](https://github.com/chahatesh/RECF-scoring/compare) against `chahatesh/RECF-scoring:main`. Tell reviewers what changed and how you checked it.
+Follow the [contribution guide](CONTRIBUTING.md) to fork the repo, check your changes, and open a pull request against `main`.
 
 ## License
 

@@ -95,7 +95,8 @@ h1, h2, h3, p { margin: 0; }
   color: var(--muted);
   font-size: .8125rem;
 }
-.footer-inner > span { font-weight: 700; }
+.footer-project { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.footer-project strong { color: var(--ink); }
 .footer-inner nav { display: flex; gap: 4px 16px; flex-wrap: wrap; }
 .footer-inner nav a { color: var(--muted); padding-block: 3px; }
 .footer-inner nav a[aria-current="page"] { color: var(--blue-hover); text-decoration: underline; text-underline-offset: 3px; }
@@ -615,6 +616,7 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
 .info-copy ol, .info-copy ul { margin: 5px 0 9px; padding-inline-start: 1.4em; }
 .info-copy li + li { margin-top: 4px; }
 .info-copy p a { text-decoration: underline; text-underline-offset: 3px; }
+.info-copy .actions { margin-top: 10px; }
 .info-copy :target { color: var(--blue-hover); }
 .participant-body { background: #f3f5f4; }
 .participant-page { padding-top: clamp(14px, 3vw, 36px); }

@@ -156,10 +156,7 @@ export function countdownView(onCancel) {
     const seconds = Math.ceil(milliseconds / 1000);
     if (seconds > 0) {
       const beat = !dialog.open || output.textContent !== String(seconds);
-      if (beat) {
-        output.textContent = seconds;
-        dialog.dataset.beat = seconds;
-      }
+      if (beat) output.textContent = seconds;
       meter.value = milliseconds;
       if (!dialog.open) dialog.showModal();
       if (beat) countdownBeat(output);

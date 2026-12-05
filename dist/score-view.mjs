@@ -8,22 +8,27 @@ const FIELD_PHOTOS = {
 };
 const PROGRAMS = Object.fromEntries(Object.entries(GAMES).map(([key, game]) => [key, game.name]));
 const BAG_CAPACITY = Object.values(BAGS).reduce((total, count) => total + count, 0);
+const TOWER_LEVELS = TIERS.map((tier, index) => ({ ...tier, index })).reverse();
 
 function gameHeading(game) {
   const item = GAMES[game];
   const photo = FIELD_PHOTOS[game];
   const image = `./assets/${photo.file}`;
-  return `<header class="game-heading ${game}">
+  return `<header class="game-heading">
     <div class="game-name">
       <p class="workspace-label">Practice scorecard</p>
       <h1>${item.title}</h1>
-      ${segmentation(PROGRAMS, game, 'game', 'Game')}
-      <a class="manual-link" href="${item.manual}" target="_blank" rel="noopener">${icon('book')} Game manual</a>
     </div>
-    <a class="field-photo" href="${image}" target="_blank" rel="noopener" aria-label="Open full-size ${item.title} field image">
-      <img src="${image}" alt="${photo.alt}" width="${photo.width}" height="${photo.height}">
-      <span>Field reference ${icon('expand')}</span>
-    </a>
+    <div class="game-tools">
+      ${segmentation(PROGRAMS, game, 'game', 'Game')}
+      <a class="button" href="${item.manual}" target="_blank" rel="noopener" aria-label="Game manual">${icon('book')} Manual</a>
+      <details class="field-reference">
+        <summary class="button">${icon('grid')} Field photo</summary>
+        <a class="field-photo" href="${image}" target="_blank" rel="noopener" aria-label="Open full-size ${item.title} field image">
+          <img src="${image}" alt="${photo.alt}" width="${photo.width}" height="${photo.height}">
+        </a>
+      </details>
+    </div>
   </header>`;
 }
 
@@ -45,13 +50,12 @@ function toggle(card, key, label) {
 const parkLabel = (side, text) => `<span class="bag-dot ${side}"></span>${text}`;
 
 function engageScore(card, mode, score) {
-  return `<section class="panel">
+  return `<section class="panel tower-scorecard">
     <div class="panel-head between"><div><h2>Bean bags</h2><p>Count each bag at its highest scoring tier.</p></div>
-      <label class="bag-inventory"><span>Bags counted <b data-score="bags">${score.bags} / ${BAG_CAPACITY}</b></span>
-        <progress data-bag-inventory max="${BAG_CAPACITY}" value="${score.bags}"></progress></label></div>
+      <div class="bag-inventory"><b data-score="bags">${score.bags} / ${BAG_CAPACITY}</b><span>Bags counted</span></div></div>
     <table class="score-table">
       <thead><tr><th scope="col">Goal tier</th>${COLORS.map(color => `<th scope="col" data-bag-color="${color}"><span class="bag-dot ${color}"></span>${named(color)}</th>`).join('')}<th scope="col">Pts</th></tr></thead>
-      <tbody>${TIERS.map(({ label, points }, index) => `<tr>
+      <tbody>${TOWER_LEVELS.map(({ label, points, index }) => `<tr>
         <th scope="row">${label} <span class="goal-points">+${points} ${points === 1 ? 'pt' : 'pts'}</span></th>
         ${COLORS.map(color => `<td data-bag-color="${color}">${index === 4 && color !== 'yellow' ? '<span class="dash">—</span>' : counter('engage', card, `bag.${index}.${color}`, `${label} ${color} bags`)}</td>`).join('')}
         <td class="num tier-subtotal" data-score="tier${index}">${score.tiers[index]}</td>
@@ -125,25 +129,24 @@ function summary(game, mode, card, score, timer, context, sound) {
   const shared = mode === 'alliance' && game === 'engage';
   const stopField = mode !== 'alliance' || (game === 'engage' && context?.showStop);
   return `<section class="match-bar" aria-label="Match score and timer">
-    <h2>Match control</h2>
     <div class="match-points" aria-live="polite" aria-atomic="true">
       ${duel ? `<div class="red-text"><span>Red</span><strong data-score="red">${score.red}</strong></div>
         <div class="blue-text"><span>Blue</span><strong data-score="blue">${score.blue}</strong></div>`
         : `<div><span>${shared ? 'Shared score' : 'Score'}</span><strong data-score="total">${score.total}</strong></div>`}
     </div>
-    <div class="match-timer">
-      <div class="timer-readout">
-        <div class="timer-value" data-time>${timeText(timer.remaining)}</div><div class="timer-phase" data-phase role="status"></div>
-        <progress class="timer-meter" max="${timer.phases[timer.phase].seconds}" value="${timer.remaining}" aria-hidden="true"></progress>
-      </div>
+    <div class="timer-readout">
+      <progress class="timer-meter" max="${timer.phases[timer.phase].seconds}" value="${timer.remaining}" aria-hidden="true"></progress>
+      <div class="timer-value" data-time>${timeText(timer.remaining)}</div><div class="timer-phase" data-phase role="status"></div>
+    </div>
+    <div class="match-controls">
       <div class="timer-actions">
         ${button('Start timer', 'timer-main', 'play', 'tinted', 'data-timer-button')}
         ${toolbarIcon('Reset timer', 'timer-reset', 'reset')}
         ${toolbarIcon(sound ? 'Mute timer' : 'Unmute timer', 'timer-sound', sound ? 'volume' : 'muted')}
       </div>
+      <div class="match-save">${stopField ? `<label class="stop-field">Stop time <input type="number" min="0" max="60" data-stop value="${card.stop}"> s left</label>` : ''}
+        ${button('Review score', 'save-score', '', 'primary')}</div>
     </div>
-    <div class="match-save">${stopField ? `<label class="stop-field">Stop time <input type="number" min="0" max="60" data-stop value="${card.stop}"> s left</label>` : ''}
-      ${button('Review score', 'save-score', '', 'primary')}</div>
   </section>`;
 }
 
@@ -175,8 +178,6 @@ export function refreshScore(root, game, mode, card, activeInput = null) {
     redBonus: score.ranking ? `${score.ranking.red.auto + score.ranking.red.end} RP` : '',
     blueBonus: score.ranking ? `${score.ranking.blue.auto + score.ranking.blue.end} RP` : '',
   };
-  const inventory = root.querySelector('[data-bag-inventory]');
-  if (inventory) inventory.value = score.bags;
   score.tiers?.forEach((points, index) => { values[`tier${index}`] = points; });
   for (const node of root.querySelectorAll('[data-score]')) {
     const value = String(values[node.dataset.score]);

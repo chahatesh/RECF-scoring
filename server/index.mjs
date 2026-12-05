@@ -11,7 +11,8 @@ const mime = {
   '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 };
 
-const documents = new Map([['/', '/index.html'], ['/help', '/help.html'], ['/terms', '/terms.html'], ['/privacy', '/privacy.html']]);
+const documents = new Map([['/', '/index.html'], ['/help', '/help.html'], ['/terms', '/terms.html'],
+  ['/privacy', '/privacy.html'], ['/participants', '/participants.html']]);
 const staticFile = /^\/(?:[a-z0-9-]+\.(?:html|mjs|css)|assets\/[a-z0-9-]+\.(?:webp|svg|jpg|png|woff2|txt))$/;
 
 export function siteServer(options = {}) {

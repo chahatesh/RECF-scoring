@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import qrcode from 'qrcode-generator';
 import { memoryRooms, postgresRooms } from './rooms.mjs';
+import { validTimeline } from '../dist/score-timeline.mjs';
 
 const SYMBOLS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SESSION_MS = 2 * 60 * 60 * 1000;
@@ -107,6 +108,54 @@ function displayEvent(event) {
   return event;
 }
 
+function participantEvent(event) {
+  if (!displayEvent(event) || !validId(event.id) || !['engage', 'achieve'].includes(event.game)
+    || typeof event.name !== 'string' || !event.name.trim() || event.name.length > 100
+    || Object.keys(event.teams).length > 128 || event.matches.length > 1600
+    || event.ranks.length > 128 || event.skills.length > 128) reject(400, 'Invalid participant schedule.');
+  const cleanText = (value, limit) => {
+    if (typeof value !== 'string' || value.length > limit) reject(400, 'Invalid participant schedule.');
+    return value;
+  };
+  const teams = Object.fromEntries(Object.entries(event.teams).map(([id, team]) => {
+    if (!validId(id) || !isObject(team)) reject(400, 'Invalid participant team.');
+    return [id, { number: cleanText(team.number, 18), name: cleanText(team.name, 80) }];
+  }));
+  const side = ids => {
+    if (!Array.isArray(ids) || ids.length > 2 || !ids.every(id => typeof id === 'string' && Object.hasOwn(teams, id))) {
+      reject(400, 'Invalid participant match teams.');
+    }
+    return ids;
+  };
+  function publicResult(result) {
+    if (!isObject(result) || !Number.isSafeInteger(result.at) || result.at < 0 || result.at > 8.64e15
+      || !Array.isArray(result.points) || result.points.length !== (event.game === 'engage' ? 1 : 2)
+      || !result.points.every(value => Number.isSafeInteger(value) && value >= 0)) reject(400, 'Invalid participant score.');
+    const timeline = result.timeline;
+    if (timeline !== undefined && (!validTimeline(timeline, event.game, 'alliance') || timeline.samples.length > 9)) {
+      reject(400, 'Invalid participant score timeline.');
+    }
+    return { at: result.at, points: result.points,
+      ...(timeline && { timeline: { through: timeline.through, samples: timeline.samples } }) };
+  }
+  const matches = event.matches.map(match => {
+    if (!isObject(match) || !Number.isInteger(match.field) || match.field < 1 || match.field > 4
+      || !['scheduled', 'complete', 'waiting', 'bye'].includes(match.status)) reject(400, 'Invalid participant match.');
+    const result = match.status === 'complete' && match.result !== undefined ? publicResult(match.result) : undefined;
+    return { label: cleanText(match.label, 42), field: match.field, time: cleanText(match.time, 12),
+      red: side(match.red), blue: side(match.blue), status: match.status, ...(result && { result }) };
+  });
+  const ranking = row => {
+    if (!Array.isArray(row) || !Number.isInteger(row[0]) || row[0] < 1 || row[0] > 128
+      || typeof row[1] !== 'string' || !Object.hasOwn(teams, row[1]) || !Number.isFinite(row[2]) || row[2] < 0) {
+      reject(400, 'Invalid participant ranking.');
+    }
+    return [row[0], row[1], row[2]];
+  };
+  return { id: event.id, name: event.name, game: event.game, teams, matches,
+    ranks: event.ranks.map(ranking), skills: event.skills.map(ranking) };
+}
+
 export function remoteAPI(env = process.env, suppliedStore) {
   const store = suppliedStore ?? (env.DB_HOST ? postgresRooms(env) : env.FIELDDESK_DEV === '1' ? memoryRooms() : REMOTE);
   let windowStart = 0;
@@ -117,46 +166,51 @@ export function remoteAPI(env = process.env, suppliedStore) {
     if (++attempts > 20) reject(429, 'Too many new sessions. Try again in a minute.');
   }
 
-  async function displayRequest(operation, body, origin, now) {
-    if (operation === 'display-create') {
-      const snapshot = displaySnapshot(body.snapshot, body.sentAt, now);
-      const event = displayEvent(body.event);
+  async function audienceRequest(kind, action, body, origin, now) {
+    const projector = kind === 'display';
+    const parseEvent = projector ? displayEvent : participantEvent;
+    if (action === 'create') {
+      const event = parseEvent(body.event);
+      const live = projector ? { snapshot: displaySnapshot(body.snapshot, body.sentAt, now), revision: 1 } : {};
       limitCreation(now);
       await store.ready();
       const token = newToken();
       const viewer = newToken();
       const code = newCode();
-      const room = { kind: 'display', code, host: digest(token), viewer: digest(viewer), snapshot, event,
-        revision: 1, eventRevision: 1, hostSeen: now, expires: now + SESSION_MS };
-      if (!await store.create(room)) reject(429, 'Could not open a shared display. Try again.');
-      const url = new URL('/?display=1', origin);
+      const room = { kind, code, host: digest(token), viewer: digest(viewer), event, ...live,
+        eventRevision: 1, hostSeen: now, expires: now + SESSION_MS };
+      if (!await store.create(room)) reject(429, 'Could not create a sharing link. Try again.');
+      const url = new URL(projector ? '/?display=1' : '/participants', origin);
       url.hash = `${code}.${viewer}`;
       return { code, token, url: url.href, qr: pairingQR(url.href) };
     }
     if (!validCode(body.code) || !validToken(body.token)) noSession();
     const tokenHash = digest(body.token);
-    if (operation === 'display-read') {
+    if (action === 'read') {
       return store.inspect(body.code, room => {
-        if (room.kind !== 'display' || room.viewer !== tokenHash) noSession();
-        return { revision: room.revision, eventRevision: room.eventRevision, serverTime: Date.now(),
+        if (room.kind !== kind || room.viewer !== tokenHash) noSession();
+        const live = projector ? { revision: room.revision, serverTime: Date.now(),
+          snapshot: room.revision === body.revision ? undefined : room.snapshot } : {};
+        return { ...live, eventRevision: room.eventRevision,
           online: now - room.hostSeen < RECONNECT_MS,
-          snapshot: room.revision === body.revision ? undefined : room.snapshot,
           event: room.eventRevision === body.eventRevision ? undefined : room.event };
       });
     }
-    if (operation !== 'display-sync' && operation !== 'display-close') reject(404, 'Unknown display request.');
+    if (action !== 'sync' && action !== 'close') reject(404, 'Unknown sharing request.');
     return store.use(body.code, room => {
-      if (room.kind !== 'display' || room.host !== tokenHash) noSession();
-      if (operation === 'display-close') {
+      if (room.kind !== kind || room.host !== tokenHash) noSession();
+      if (action === 'close') {
         room.closed = true;
         return { closed: true };
       }
-      if (body.snapshot !== undefined) {
+      if (projector && body.snapshot !== undefined) {
         room.snapshot = displaySnapshot(body.snapshot, body.sentAt, now);
         room.revision++;
       }
       if (body.event !== undefined) {
-        room.event = displayEvent(body.event);
+        const event = parseEvent(body.event);
+        if (!projector && event.id !== room.event.id) reject(400, 'This link belongs to a different event.');
+        room.event = event;
         room.eventRevision++;
       }
       room.hostSeen = now;
@@ -175,12 +229,14 @@ export function remoteAPI(env = process.env, suppliedStore) {
       const origin = env.FIELDDESK_ORIGIN || `http://${req.headers.host}`;
       if (req.headers.origin && req.headers.origin !== origin) reject(403, 'Open the controller from FieldDesk.');
       const operation = path.slice('/api/remote/'.length);
-      const body = await readJSON(req, ['display-create', 'display-sync'].includes(operation) ? DISPLAY_LIMIT : REQUEST_LIMIT);
+      const audience = /^(display|participants)-(create|sync|read|close)$/.exec(operation);
+      const body = await readJSON(req, audience && ['create', 'sync'].includes(audience[2]) ? DISPLAY_LIMIT : REQUEST_LIMIT);
       const now = Date.now();
-      if (operation.startsWith('display-')) {
-        const result = await displayRequest(operation, body, origin, now);
+      if (audience) {
+        const [, kind, action] = audience;
+        const result = await audienceRequest(kind, action, body, origin, now);
         if (result === null) noSession();
-        return send(res, operation === 'display-create' ? 201 : 200, result);
+        return send(res, action === 'create' ? 201 : 200, result);
       }
       if (operation === 'create') {
         if (!validateSnapshot(body.snapshot)) reject(400, 'Open the scorekeeper and try again.');
@@ -205,14 +261,14 @@ export function remoteAPI(env = process.env, suppliedStore) {
       if (operation === 'peek' || (operation === 'read' && body.heartbeat === false)) {
         const desk = operation === 'peek';
         const result = await store.inspect(body.code, room => {
-          if (room.kind === 'display' || (desk ? room.host : room.phone) !== tokenHash) noSession();
+          if (room.kind || (desk ? room.host : room.phone) !== tokenHash) noSession();
           return desk ? hostView(room, now) : phoneView(room, now);
         });
         if (result === null) noSession();
         return send(res, 200, result);
       }
       const result = await store.use(body.code, room => {
-        if (room.kind === 'display') noSession();
+        if (room.kind) noSession();
         if (operation === 'join') {
           if (now - room.hostSeen >= RECONNECT_MS) reject(409, 'The scoring desk is offline. Open it and try again.');
           if (room.phone && room.phone !== tokenHash) reject(409, 'A phone is already paired. End that session at the desk first.');

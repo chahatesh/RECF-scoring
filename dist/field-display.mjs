@@ -5,6 +5,7 @@ import { escapeHTML, icon, timeText } from './ui.mjs';
 import { enterView, scoreChanged } from './motion.mjs';
 import { audienceEvent, followDisplay } from './display-sharing.mjs';
 import { MatchSounds } from './match-sounds.mjs';
+import { audienceTable, rankings } from './audience-tables.mjs';
 
 const RANKING_INTERVAL_MS = 12_000;
 
@@ -75,15 +76,10 @@ function liveMatch(current, event) {
     </div>`;
 }
 
-function table(headers, rows) {
-  return `<table class="arena-table"><thead><tr>${headers.map(header => `<th scope="col">${header}</th>`).join('')}</tr></thead>
-    <tbody>${rows.join('')}</tbody></table>`;
-}
-
 function schedule(event, current) {
   const matches = event?.matches.filter(match => !current?.filterField || current.filterField === match.field);
   if (!matches?.length) return '<p class="arena-message">No matches scheduled.</p>';
-  return table(['Match', 'Teams', 'Score'], matches.map(match => {
+  return audienceTable(['Match', 'Teams', 'Score'], matches.map(match => {
     const teams = side => match[side].map(id => escapeHTML(event.teams[id]?.number ?? '—')).join(' / ');
     const teamList = match.red.length || match.blue.length
       ? event.game === 'engage' ? `${teams('red')} + ${teams('blue')}`
@@ -94,18 +90,6 @@ function schedule(event, current) {
     return `<tr ${active ? 'aria-current="true"' : ''}><th scope="row">${escapeHTML(match.label)}
       <small>${active ? current.status === 'queued' ? 'Up next' : 'On field' : `Field ${escapeHTML(match.field)}${time ? ` · ${escapeHTML(time)}` : ''}`}</small></th>
       <td>${teamList}</td><td class="num">${escapeHTML(match.score)}</td></tr>`;
-  }));
-}
-
-function rankings(event, skills) {
-  if (!event) return '<p class="arena-message">No rankings yet.</p>';
-  const rows = skills ? event.skills : event.ranks;
-  if (!rows.length) return `<p class="arena-message">${skills ? 'No skills scores yet.' : 'No match scores yet.'}</p>`;
-  const column = skills ? 'Total' : event.game === 'engage' ? 'Avg score' : 'Avg RP';
-  return table(['Rank', 'Team', column], rows.map(([place, id, points]) => {
-    const team = event.teams[id];
-    return `<tr><td class="num">${escapeHTML(place)}</td><th scope="row">${escapeHTML(team?.number ?? '—')}
-      ${team?.name ? `<small>${escapeHTML(team.name)}</small>` : ''}</th><td class="num">${escapeHTML(points)}</td></tr>`;
   }));
 }
 

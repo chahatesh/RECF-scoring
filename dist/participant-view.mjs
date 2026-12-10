@@ -2,7 +2,7 @@ import { audienceTable, rankings } from './audience-tables.mjs';
 import { remote } from './controller.mjs';
 import { badge, dateText, escapeHTML, timeText } from './ui.mjs';
 
-const MATCH_STATES = { scheduled: 'Scheduled', complete: 'Complete', waiting: 'Awaiting teams', bye: 'Bye' };
+const MATCH_STATES = { scheduled: 'Scheduled', scoring: 'At desk', complete: 'Complete', waiting: 'Awaiting teams', bye: 'Bye' };
 const CONNECTION = {
   live: 'Live updates', offline: 'Updates paused. Reconnecting to the scoring desk…',
   ended: 'This participant link has expired or been closed. Ask the organizer for a new link.',
@@ -41,6 +41,7 @@ const title = document.querySelector('#participant-event');
 const status = document.querySelector('#participant-status');
 const layout = document.querySelector('.participant-layout');
 const jumps = document.querySelector('.participant-jumps');
+const upcoming = document.querySelector('[data-participant-next]');
 const schedulePane = document.querySelector('[data-schedule]');
 const ranksPane = document.querySelector('[data-standings]');
 const rankButtons = [...document.querySelectorAll('[data-rankings]')];
@@ -79,6 +80,18 @@ function follow(code, token) {
     currentEvent = event;
     title.textContent = event.name;
     document.title = `${event.name} · Schedule and rankings`;
+    const next = event.matches.find(match => match.status === 'scheduled');
+    const scoring = event.matches.find(match => match.status === 'scoring');
+    const describe = match => {
+      const sides = [match.red, match.blue].map(ids => ids.map(id => escapeHTML(event.teams[id]?.number ?? '—')).join(' / '));
+      return `<strong>${escapeHTML(match.label)}</strong> <span>Field ${escapeHTML(match.field)}${match.time ? ` · ${escapeHTML(match.time)}` : ''}</span>
+        <span>${sides.join(event.game === 'engage' ? ' + ' : ' vs ')}</span>`;
+    };
+    const completed = event.matches.filter(match => match.status === 'complete').length;
+    upcoming.innerHTML = `<p>${next ? describe(next) : 'No match queued'}</p>
+      ${scoring ? `<p>At the scoring desk · ${describe(scoring)}</p>` : ''}
+      <p>${completed} of ${event.matches.filter(match => match.status !== 'bye').length} matches scored</p>`;
+    upcoming.parentElement.hidden = false;
     schedulePane.innerHTML = scheduleView(event);
     ranksPane.innerHTML = rankings(event, skills);
     const previous = teamPicker.value;
@@ -110,6 +123,7 @@ function follow(code, token) {
       if (ended) {
         layout.hidden = true;
         jumps.hidden = true;
+        upcoming.parentElement.hidden = true;
         schedulePane.replaceChildren();
         ranksPane.replaceChildren();
         teamPicker.replaceChildren();

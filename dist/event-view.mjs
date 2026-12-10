@@ -1,5 +1,5 @@
 import { GAMES, MODES, evaluate } from './rules.mjs';
-import { CALLS, editableResult, engageFinals, eventChampion, finalsEligible, matchPoints, matchSlots, minimumTeams, nextMatch,
+import { CALLS, editableResult, engageFinals, eventChampion, finalsEligible, matchPoints, matchSlots, minimumTeams, nextMatch, pendingQualifications, qualificationCounts,
   qualifierMatches, redCards, resolvePlayoff, rosterTeam, slotTime, soloScore, soloStandings, standings } from './event.mjs';
 import { badge, button, dateText, empty, escapeHTML, icon, segmentation } from './ui.mjs';
 
@@ -76,34 +76,46 @@ function deskView(event, field) {
 
 function scheduleView(event) {
   const matches = qualifierMatches(event);
+  const addMatch = !event.playoffs && event.matches.length < 1600 ? button('Add custom match', 'new-custom-match', 'plus', 'small') : '';
   if (!matches.length) {
     const minimum = minimumTeams(event.game);
     const ready = event.teams.length >= minimum;
     return empty('calendar', 'Build the match schedule', ready
       ? `Schedule ${event.rounds} ranked matches per team across ${event.fields} ${event.fields === 1 ? 'field' : 'fields'}.`
       : `Add at least ${minimum} teams to schedule ${GAMES[event.game].name} alliance matches.`,
-    ready ? button('Generate schedule', 'make-schedule', 'calendar', 'primary')
+    ready ? button('Generate schedule', 'make-schedule', 'calendar', 'primary') + addMatch
       : button('Add team', 'new-team', 'plus', 'primary'));
   }
+  const unscored = pendingQualifications(event);
+  const positions = new Map(unscored.map((match, index) => [match.id, index]));
   const rows = matches.map(match => {
     const points = matchPoints(event.game, match, match);
     const click = match.results.length ? (editableResult(event, match) ? button('Edit score', 'open-match', '', 'small', attrib(match.id))
       : button('View', 'match-details', '', 'small', attrib(match.id))) : button('Score match', 'open-match', 'next', 'small tinted', attrib(match.id));
     const time = slotTime(event, match);
     const calls = Object.values(match.results[0]?.calls ?? {}).filter(call => call.status !== 'clear');
-    return `<tr><td><b class="num">${escapeHTML(match.label)}</b><span class="table-sub">Round ${showNum(match.round)}</span></td>
+    const position = positions.get(match.id);
+    const tools = !event.playoffs && position !== undefined
+      ? button('Edit match', 'edit-custom-match', 'edit', 'small', attrib(match.id))
+        + button('Earlier', 'move-qualification', '', 'small', attrib(match.id, `data-value="-1" ${position === 0 ? 'disabled' : ''}`))
+        + button('Later', 'move-qualification', '', 'small', attrib(match.id, `data-value="1" ${position === unscored.length - 1 ? 'disabled' : ''}`)) : '';
+    return `<tr><td><b class="num">${escapeHTML(match.label)}</b><span class="table-sub">${match.custom ? 'Custom match' : `Round ${showNum(match.round)}`}</span></td>
       <td>Field ${showNum(match.field)}${time ? `<span class="table-sub num">${escapeHTML(time)}</span>` : ''}</td>
       <td>${tokens(event, match.red, 'red', match.extras)}</td><td>${tokens(event, match.blue, 'blue', match.extras)}</td>
       <td>${scorePair(points)}${calls.length ? `<span class="table-sub">${calls.length} ${calls.length === 1 ? 'call' : 'calls'}</span>` : ''}</td>
-      <td>${statusFor(match)}</td><td class="action-cell">${click}</td></tr>`;
+      <td>${statusFor(match)}</td><td class="action-cell"><div class="schedule-actions">${click}${tools}</div></td></tr>`;
   });
-  const unscored = matches.filter(match => !match.results.length);
   const [next] = unscored;
   const extras = matches.some(match => match.extras.length);
+  const counts = [...qualificationCounts(event).values()];
+  const low = Math.min(...counts);
+  const high = Math.max(...counts);
+  const balance = low === high ? `${high} ranked matches per team` : `${low}–${high} ranked matches per team`;
   return `<section class="panel"><div class="panel-head between"><div><div class="desk-heading"><h2>Qualification schedule</h2>${qualificationStatus(unscored.length)}</div>
-    <p>${extras ? '* Extra match for that team. Excluded from their standings.' : `${event.rounds} ranked matches per team`}</p></div>
+    <p>${balance}${extras ? ' · * Extra match excluded from that team’s standings.' : ''}</p></div>
+    <div class="actions">${addMatch}
     ${next ? button('Score next', 'open-match', 'next', 'primary small', attrib(next.id))
-      : button('Go to playoffs', 'event-tab', 'next', 'primary small', 'data-value="playoffs"')}</div>
+      : button('Go to playoffs', 'event-tab', 'next', 'primary small', 'data-value="playoffs"')}</div></div>
     ${table(['Match', 'Field', 'Red', 'Blue', 'Score', 'Status', 'Action'], rows)}</section>`;
 }
 
@@ -215,7 +227,7 @@ function playoffsView(event) {
 export function eventView(events, event, tab, field = 0, awards = false) {
   const title = `<header class="event-heading between"><h1>Competition</h1>
     <div class="heading-actions">${eventChampion(event) ? button(awards ? 'End awards' : 'Show awards', 'awards', 'trophy') : ''}
-    ${event ? button('Participant link', 'share-participants', 'link') : ''}
+    ${event ? button('Phones and screens', 'share-devices', 'phone') : ''}
     ${event ? button('Export', 'event-export', 'download') : button('Import backup', 'event-import', 'upload')}
     ${button('New event', 'new-event', 'plus', 'primary')}</div></header>`;
   if (!event) {

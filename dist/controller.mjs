@@ -161,7 +161,7 @@ export function controllerButton(status) {
 
 export function pairingPanel(room, status) {
   return `<div class="pair-grid"><div class="pair-image"><img class="pair-qr" src="${escapeHTML(room.qr)}" width="185" height="185" alt="Pairing QR code"></div>
-    <div><p>Scan the QR code with your phone’s camera. You can also open the controller and enter the pairing code.</p>
+    <div><p>Up to four scorekeepers can scan the same QR code or enter the pairing code.</p>
       <p class="pair-code">${withCode(room.code)}</p>
       <a href="?controller=1" target="_blank" rel="noopener">Open controller page ${icon('external')}</a>
       <p class="pair-status" data-pair-status role="status">${prettyStatus(status)}</p>

@@ -82,14 +82,27 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-const phoneView = (room, now) => ({
+const phones = room => room.phones ?? (room.phone ? { [room.phone]: room.phoneSeen } : {});
+
+function phoneRoom(room) {
+  if (room.phones) return;
+  room.phones = phones(room);
+  const attach = entry => ({ ...entry, phone: room.phone });
+  room.commands = room.commands.map(attach);
+  room.acks = room.acks.map(attach);
+  delete room.phone;
+  delete room.phoneSeen;
+}
+
+const phoneView = (room, now, token) => ({
   snapshot: room.snapshot, hostOnline: now - room.hostSeen < RECONNECT_MS,
-  acknowledgements: room.acks, snapshotAge: now - room.hostSeen,
+  acknowledgements: room.acks.filter(entry => (entry.phone ?? room.phone) === token).map(({ phone, ...entry }) => entry),
+  snapshotAge: now - room.hostSeen,
 });
 const hostView = (room, now) => ({
-  connected: now - room.phoneSeen < RECONNECT_MS,
-  paired: !!room.phone,
-  commands: room.commands.filter(command => now - command.issued < COMMAND_TTL),
+  connected: Object.values(phones(room)).some(seen => now - seen < RECONNECT_MS),
+  paired: Object.keys(phones(room)).length > 0,
+  commands: room.commands.filter(command => now - command.issued < COMMAND_TTL).map(({ phone, ...command }) => command),
 });
 
 function displaySnapshot(snapshot, sentAt, now) {
@@ -140,7 +153,7 @@ function participantEvent(event) {
   }
   const matches = event.matches.map(match => {
     if (!isObject(match) || !Number.isInteger(match.field) || match.field < 1 || match.field > 4
-      || !['scheduled', 'complete', 'waiting', 'bye'].includes(match.status)) reject(400, 'Invalid participant match.');
+      || !['scheduled', 'scoring', 'complete', 'waiting', 'bye'].includes(match.status)) reject(400, 'Invalid participant match.');
     const result = match.status === 'complete' && match.result !== undefined ? publicResult(match.result) : undefined;
     return { label: cleanText(match.label, 42), field: match.field, time: cleanText(match.time, 12),
       red: side(match.red), blue: side(match.blue), status: match.status, ...(result && { result }) };
@@ -245,8 +258,8 @@ export function remoteAPI(env = process.env, suppliedStore) {
         const token = newToken();
         const code = newCode();
         const room = {
-          code, host: digest(token), phone: null, snapshot: body.snapshot,
-          hostSeen: now, phoneSeen: 0, expires: now + SESSION_MS, commands: [], acks: [],
+          code, host: digest(token), phones: {}, snapshot: body.snapshot,
+          hostSeen: now, expires: now + SESSION_MS, commands: [], acks: [],
         };
         if (!await store.create(room)) reject(429, 'Could not create a session. Try connecting again.');
         const url = new URL('/?controller=1', origin);
@@ -261,42 +274,47 @@ export function remoteAPI(env = process.env, suppliedStore) {
       if (operation === 'peek' || (operation === 'read' && body.heartbeat === false)) {
         const desk = operation === 'peek';
         const result = await store.inspect(body.code, room => {
-          if (room.kind || (desk ? room.host : room.phone) !== tokenHash) noSession();
-          return desk ? hostView(room, now) : phoneView(room, now);
+          if (room.kind || (desk ? room.host !== tokenHash : !Object.hasOwn(phones(room), tokenHash))) noSession();
+          return desk ? hostView(room, now) : phoneView(room, now, tokenHash);
         });
         if (result === null) noSession();
         return send(res, 200, result);
       }
       const result = await store.use(body.code, room => {
         if (room.kind) noSession();
+        phoneRoom(room);
         if (operation === 'join') {
           if (now - room.hostSeen >= RECONNECT_MS) reject(409, 'The scoring desk is offline. Open it and try again.');
-          if (room.phone && room.phone !== tokenHash) reject(409, 'A phone is already paired. End that session at the desk first.');
-          room.phone = tokenHash;
-          room.phoneSeen = now;
-          return phoneView(room, now);
+          if (!Object.hasOwn(room.phones, tokenHash) && Object.keys(room.phones).length >= 4) {
+            reject(409, 'Four controllers are already paired. Have a controller leave or end pairing at the desk.');
+          }
+          room.phones[tokenHash] = now;
+          return phoneView(room, now, tokenHash);
         }
         if (['host', 'close'].includes(operation)) {
           if (room.host !== tokenHash) noSession();
           if (operation === 'close') { room.closed = true; return { closed: true }; }
           if (!validateSnapshot(body.snapshot) || !Array.isArray(body.acks) || body.acks.length > 40) reject(400, 'Invalid desk update.');
-          const acks = body.acks.filter(item => isObject(item) && validId(item.id) && typeof item.ok === 'boolean');
+          const queued = new Map(room.commands.map(command => [command.id, command.phone]));
+          const acks = body.acks.filter(item => isObject(item) && validId(item.id) && typeof item.ok === 'boolean' && queued.has(item.id));
           const confirmed = new Set(acks.map(item => item.id));
           room.acks = [...room.acks, ...acks.filter(item => !room.acks.some(recent => recent.id === item.id))
-            .map(item => ({ id: item.id, ok: item.ok, message: String(item.message ?? '').slice(0, 140) }))].slice(-40);
+            .map(item => ({ id: item.id, ok: item.ok, phone: queued.get(item.id), message: String(item.message ?? '').slice(0, 140) }))].slice(-160);
           room.commands = room.commands.filter(cmd => !confirmed.has(cmd.id) && now - cmd.issued < COMMAND_TTL);
           room.snapshot = body.snapshot;
           room.hostSeen = now;
           room.expires = now + SESSION_MS;
           return hostView(room, now);
         }
-        if (room.phone !== tokenHash) noSession();
+        if (!Object.hasOwn(room.phones, tokenHash)) noSession();
         if (operation === 'leave') {
-          room.phone = null; room.phoneSeen = 0; room.commands = []; room.acks = [];
+          delete room.phones[tokenHash];
+          room.commands = room.commands.filter(command => command.phone !== tokenHash);
+          room.acks = room.acks.filter(entry => entry.phone !== tokenHash);
           return { left: true };
         }
-        room.phoneSeen = now;
-        if (operation === 'read') return phoneView(room, now);
+        room.phones[tokenHash] = now;
+        if (operation === 'read') return phoneView(room, now, tokenHash);
         if (now - room.hostSeen >= RECONNECT_MS) reject(409, 'The scoring desk is offline. Please retry after it reconnects.');
         const commands = body.commands ?? [body.command];
         if (!Array.isArray(commands) || !commands.length || commands.length > 40 || !commands.every(validateCommand)) {
@@ -308,7 +326,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
           if (known.has(id)) continue;
           if (target !== room.snapshot.target) reject(409, 'The desk changed matches. Check the current scorecard.');
           if (room.commands.length >= 40) reject(429, 'The desk is catching up. Try again in a moment.');
-          room.commands.push({ id, action, key, value, target, issued: now });
+          room.commands.push({ id, action, key, value, target, issued: now, phone: tokenHash });
           known.add(id);
         }
         return { queued: true };

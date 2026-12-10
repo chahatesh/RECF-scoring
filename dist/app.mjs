@@ -1,6 +1,7 @@
 import { GAMES, MODES, TIERS, ZONES, blankCard, cleanCard, evaluate, goalName, number, setCardValue } from './rules.mjs';
 import { CALLS, addEngageTiebreak, beginAchievePlayoffs, beginEngageFinals, createSchedule, editableResult, eventChampion, finalsEligible,
-  makeEvent, makeTeam, matchSlots, minimumTeams, nextMatch, parseRoster, qualifierMatches, resolvePlayoff, rosterTeam, uid } from './event.mjs';
+  makeEvent, makeTeam, matchSlots, minimumTeams, moveQualification, nextMatch, parseRoster, pendingQualifications,
+  qualificationCounts, qualifierMatches, resolvePlayoff, rosterTeam, saveQualification, uid } from './event.mjs';
 import { badge, brandButton, button, dateText, escapeHTML, icon } from './ui.mjs';
 import { scoreView, refreshScore } from './score-view.mjs';
 import { eventView, historyEntries, historyView, teamNumbers } from './event-view.mjs';
@@ -45,7 +46,8 @@ const draftKey = () => context?.key ?? `practice:${gameKey()}:${modeKey()}`;
 const scorecard = () => cleanCard(gameKey(), modeKey(), state.drafts[draftKey()] ?? context?.original?.card);
 const activeEvent = () => state.events.find(event => event.id === state.active) ?? state.events.at(-1);
 const byId = (entries, id) => entries.find(entry => entry.id === id);
-const participantShare = participantPublisher(id => byId(state.events, id));
+const participantShare = participantPublisher(id => byId(state.events, id), id =>
+  page === 'score' && context?.kind === 'match' && context.eventId === id && !context.editing ? context.id : undefined);
 const labelAttr = value => escapeHTML(value ?? '');
 const cleanText = (value, length) => String(value ?? '').trim().slice(0, length);
 const options = (map, selected) => Object.entries(map).map(([key, label]) => `<option value="${labelAttr(key)}" ${key === selected ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('');
@@ -695,6 +697,53 @@ function exportEvent(event) {
 
 function hideModal() { if (modal.open) modal.close(); }
 
+function deviceMenu() {
+  const choices = [
+    ['Scoreboard', 'share-display', 'display', 'Show live scores and the timer on a phone, TV, or projector.'],
+    ['Phone controllers', 'pair-phone', 'phone', 'Let up to four scorekeepers enter scores and run the clock.'],
+    ['Stats and up next', 'share-participants', 'flag', 'Give teams a read-only link for standings, results, and upcoming matches.'],
+  ];
+  dialog('Phones and screens', `<ul class="device-choices">${choices.map(([label, action, glyph, text]) =>
+    `<li>${button(label, action, glyph, 'tinted')}<p>${text}</p></li>`).join('')}</ul>`);
+}
+
+function qualificationForm(event, id) {
+  if (!event || event.playoffs || event.teams.length < minimumTeams(event.game)) return;
+  const pending = pendingQualifications(event);
+  const current = id ? byId(pending, id) : undefined;
+  if (id && !current) return;
+  const count = qualificationCounts(event, id);
+  const size = minimumTeams(event.game) / 2;
+  const teams = [...event.teams].sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
+  const teamOptions = Object.fromEntries(teams.map(team => [team.id, `${team.number}${team.name ? ` · ${team.name}` : ''} (${count.get(team.id)} assigned)`]));
+  const sides = ['red', 'blue'];
+  const fields = sides.map((side, group) => `<div class="field-row">${Array.from({ length: size }, (_, index) => {
+    const label = size === 1 ? `Team ${group + 1}` : `${side === 'red' ? 'Red' : 'Blue'} alliance · Team ${index + 1}`;
+    return field(label, `<select required name="${side}-${index}"><option value="">Choose team</option>${options(teamOptions, current?.[side][index])}</select>`);
+  }).join('')}</div>`).join('');
+  const total = pending.length + (current ? 0 : 1);
+  const position = current ? pending.indexOf(current) : pending.length;
+  const positions = Object.fromEntries(Array.from({ length: total }, (_, index) => [index, `${index + 1}${index === 0 ? ' · Next' : ''}`]));
+  const fieldChoices = Object.fromEntries([[0, 'Automatic'], ...Array.from({ length: event.fields }, (_, index) => [index + 1, `Field ${index + 1}`])]);
+  const names = new Set(qualifierMatches(event).map(match => match.label.toUpperCase()));
+  let number = names.size + 1;
+  while (names.has(`Q${number}`)) number++;
+  const label = current?.label ?? `Q${number}`;
+  dialog(current ? `Edit ${current.label}` : 'Add a custom match',
+    '<p>Use the assignment counts to spot teams with fewer matches. Field times adjust to keep teams from playing two matches at once.</p>'
+    + field('Match name', `<input type="text" name="name" value="${labelAttr(label)}" maxlength="42" required>`)
+    + fields + `<div class="field-row">${field('Position in remaining matches', `<select name="position">${options(positions, String(position))}</select>`)}
+    ${field('Field', `<select name="field">${options(fieldChoices, String(current?.preferredField ?? 0))}</select>`)}</div>`, data => {
+    const selected = side => Array.from({ length: size }, (_, index) => data.get(`${side}-${index}`));
+    saveQualification(event, { id, label: cleanText(data.get('name'), 42), red: selected('red'), blue: selected('blue'),
+      preferredField: Number(data.get('field')), position: Number(data.get('position')) });
+    eventTab = 'schedule';
+    controlTarget = crypto.randomUUID();
+    persist(current ? 'Match updated' : 'Custom match added');
+    render();
+  }, current ? 'Save match' : 'Add match');
+}
+
 function controlClock() {
   const previous = clock.status;
   clock.toggle();
@@ -703,14 +752,15 @@ function controlClock() {
 }
 
 async function connectPhone() {
+  hideModal();
   const trigger = $('#topbar [data-action="pair-phone"]');
   if (trigger?.disabled) return;
   clock.setSound(state.sound);
   if (trigger) trigger.disabled = true;
   try {
     const room = await phoneHost.connect();
-    dialog('Connect a phone', pairingPanel(room, phoneHost.status), null, '',
-      `<span class="modal-extra">${button('End pairing', 'end-pairing', '', 'danger ghost')}</span>`);
+    dialog('Connect phones', pairingPanel(room, phoneHost.status), null, '',
+      `<span class="modal-extra">${button('End all pairing', 'end-pairing', '', 'danger ghost')}</span>`);
   } catch (error) {
     notify(error.message || 'Could not connect. Check the network and try again.');
   } finally {
@@ -719,6 +769,7 @@ async function connectPhone() {
 }
 
 async function shareDisplays() {
+  hideModal();
   const trigger = $('#topbar [data-action="share-display"]');
   if (trigger?.disabled) return;
   if (trigger) trigger.disabled = true;
@@ -742,6 +793,7 @@ async function shareDisplays() {
 }
 
 async function shareParticipants() {
+  hideModal();
   const event = activeEvent();
   const trigger = root.querySelector('[data-action="share-participants"]');
   if (!event || trigger?.disabled) return;
@@ -750,9 +802,9 @@ async function shareParticipants() {
     const room = await participantShare.share(event);
     if (activeEvent()?.id !== event.id || page !== 'event' || modal.open) return;
     const url = labelAttr(room.url);
-    dialog('Share with participants', `<div class="pair-grid" data-participants-share>
+    dialog('Share stats and up next', `<div class="pair-grid" data-participants-share>
       <div class="pair-image"><img class="pair-qr" src="${labelAttr(room.qr)}" width="185" height="185" alt="Participant link QR code"></div>
-      <div class="share-controls"><p>Anyone with the link can see the schedule, rankings, and saved match scores for ${escapeHTML(event.name)}. Keep this desk open and online to send updates.</p>
+      <div class="share-controls"><p>Anyone with the link can view the next match, standings, and results for ${escapeHTML(event.name)}. Keep this desk open and online to send updates.</p>
         <label class="field">Participant link <input readonly data-participant-url value="${url}"></label>
         <div class="actions">${button('Copy link', 'copy-participant-link', 'link', 'small tinted')}
           <a class="button small" href="${url}" target="_blank" rel="noopener">Open participant view</a></div>
@@ -818,6 +870,7 @@ const handlers = {
   'toggle-score': data => changeCard(data.key, scorecard().values[data.key] ? 0 : 1),
   'undo-score': undoScore,
   'practice-teams': practiceTeamForm,
+  'share-devices': deviceMenu,
   'pair-phone': connectPhone,
   'share-display': shareDisplays,
   'copy-display': async () => {
@@ -912,6 +965,18 @@ const handlers = {
     event.matches.push(...createSchedule(event));
     persist('Match schedule generated');
     render();
+  },
+  'new-custom-match': () => qualificationForm(activeEvent()),
+  'edit-custom-match': data => qualificationForm(activeEvent(), data.id),
+  'move-qualification': data => {
+    const event = activeEvent();
+    const offset = Number(data.value);
+    if (!event || ![-1, 1].includes(offset)) return;
+    try { moveQualification(event, data.id, offset); }
+    catch (error) { notify(error.message); return; }
+    controlTarget = crypto.randomUUID();
+    persist('Match order updated');
+    render({ preserve: true });
   },
   'open-match': data => openMatch(activeEvent(), byId(activeEvent().matches, data.id), data.edit === 'true'),
   'match-details': data => {

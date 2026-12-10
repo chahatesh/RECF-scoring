@@ -89,7 +89,9 @@ export function readBackup(raw) {
         && new Set([...match.red, ...match.blue]).size === match.red.length + match.blue.length
         && match.extras.every(id => match.red.includes(id) || match.blue.includes(id)));
       assert(countOK(match.round, 1, 1600));
-      if (match.stage === 'qual') assert(countOK(match.slot, 0, 1600));
+      if (match.stage === 'qual') assert(countOK(match.slot, 0, 1600)
+        && (match.preferredField === undefined || countOK(match.preferredField, 0, event.fields))
+        && (match.custom === undefined || typeof match.custom === 'boolean'));
       if (match.stage === 'finals') assert(event.game === 'engage' && !!event.playoffs && countOK(match.seed, 1, 64));
     }
     matchIds.add(match.id);

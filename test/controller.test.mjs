@@ -5,13 +5,40 @@ import { once } from 'node:events';
 import { siteServer } from '../server/index.mjs';
 import { memoryRooms } from '../server/rooms.mjs';
 import { blankCard, cleanCard, evaluate, limitFor } from '../dist/rules.mjs';
-import { createSchedule, makeEvent, matchPoints, nextMatch, parseRoster } from '../dist/event.mjs';
+import { createSchedule, makeEvent, matchPoints, moveQualification, nextMatch, parseRoster, qualificationCounts, saveQualification } from '../dist/event.mjs';
 import { MatchClock } from '../dist/timer.mjs';
 import { participantSchedule } from '../dist/participant-sharing.mjs';
 import { recordTimedScore, scoreAt, timelineCheckpoints, validTimeline } from '../dist/score-timeline.mjs';
 import { readBackup } from '../dist/storage.mjs';
 
-test('pairing isolates host and phone, confirms duplicate commands once, and revokes access', async t => {
+test('custom matches and reorders preserve recorded slots and prevent team and field conflicts', () => {
+  const event = makeEvent('engage', 'Custom qualifiers', { fields: 2, start: '09:00' });
+  event.teams = parseRoster('101A\n202B\n303C\n404D', []).teams;
+  const [a, b, c, d] = event.teams.map(team => team.id);
+  const add = (label, first, second, position, preferredField = 0) => saveQualification(event, {
+    label, red: [first], blue: [second], position, preferredField,
+  });
+  add('Opening', a, b, 0, 1);
+  add('Custom', c, d, 1, 2);
+  add('Later', c, a, 2, 2);
+  assert.deepEqual(event.matches.map(match => [match.label, match.slot, match.field]), [
+    ['Opening', 0, 1], ['Custom', 0, 2], ['Later', 1, 2],
+  ]);
+  const recorded = event.matches[0];
+  recorded.results.push({ at: Date.now(), card: blankCard('engage', 'alliance'), calls: {}, note: '' });
+  moveQualification(event, event.matches[2].id, -1);
+  assert.equal(event.matches[0], recorded);
+  assert.deepEqual(event.matches.map(match => [match.label, match.slot, match.field]), [
+    ['Opening', 0, 1], ['Later', 1, 2], ['Custom', 2, 2],
+  ]);
+  assert.equal(nextMatch(event).label, 'Later');
+  assert.equal(qualificationCounts(event).get(a), 2);
+  assert.throws(() => add('Duplicate team', a, a, 1), /different teams/);
+  const imported = readBackup(JSON.stringify({ format: 'fielddesk-event', version: 1, event }));
+  assert.equal(imported.matches[2].preferredField, 2);
+});
+
+test('four controllers share a desk while acknowledgements and disconnects stay per device', async t => {
   const app = siteServer({ store: memoryRooms() });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
@@ -35,6 +62,11 @@ test('pairing isolates host and phone, confirms duplicate commands once, and rev
   const host = { code, token };
   assert.equal((await post('read', controller)).status, 404);
   assert.equal((await post('join', controller)).status, 200);
+  const second = { code, token: randomBytes(32).toString('hex') };
+  assert.equal((await post('join', second)).status, 200);
+  for (let index = 0; index < 2; index++) {
+    assert.equal((await post('join', { code, token: randomBytes(32).toString('hex') })).status, 200);
+  }
   assert.equal((await post('join', { code, token: randomBytes(32).toString('hex') })).status, 409);
   assert.equal((await post('host', { ...controller, acks: [], snapshot })).status, 404);
   assert.equal((await post('peek', controller)).status, 404);
@@ -55,6 +87,7 @@ test('pairing isolates host and phone, confirms duplicate commands once, and rev
   assert.deepEqual((await post('host', { ...host, acks, snapshot })).data.commands, []);
   assert.deepEqual((await post('read', { ...controller, heartbeat: false })).data.acknowledgements.map(item => item.id),
     [command.id, followup.id]);
+  assert.deepEqual((await post('read', { ...second, heartbeat: false })).data.acknowledgements, []);
   const solo = { target, id: randomUUID(), action: 'open-solo', value: { teamId: randomUUID(), mode: 'coding' } };
   assert.equal((await post('command', { ...controller, commands: [solo] })).status, 200);
   assert.equal((await post('peek', host)).data.commands[0].value.mode, 'coding');
@@ -64,8 +97,13 @@ test('pairing isolates host and phone, confirms duplicate commands once, and rev
   const awards = { target, id: randomUUID(), action: 'awards', value: true };
   assert.equal((await post('command', { ...controller, commands: [checkIn, awards] })).status, 200);
   assert.deepEqual((await post('peek', host)).data.commands.map(item => item.action), ['open-solo', 'team-status', 'awards']);
+  const anotherStep = { ...command, id: randomUUID() };
+  assert.equal((await post('command', { ...second, command: anotherStep })).status, 200);
+  assert.equal((await post('leave', controller)).status, 200);
+  assert.deepEqual((await post('peek', host)).data.commands.map(item => item.id), [anotherStep.id]);
   assert.equal((await post('close', host)).status, 200);
   assert.equal((await post('read', controller)).status, 404);
+  assert.equal((await post('read', second)).status, 404);
 });
 
 test('a display link serves multiple viewers and can only be updated or stopped by the desk', async t => {

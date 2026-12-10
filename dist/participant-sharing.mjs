@@ -5,7 +5,7 @@ import { timelineCheckpoints } from './score-timeline.mjs';
 const STORAGE_KEY = 'fielddesk-participant-links-v1';
 const HEARTBEAT = 5000;
 
-export function participantSchedule(event) {
+export function participantSchedule(event, activeMatch) {
   const { id, name, game } = event;
   const teams = Object.fromEntries(event.teams.map(team => [team.id, { number: team.number, name: team.name }]));
   const matches = event.matches.map(match => {
@@ -15,6 +15,7 @@ export function participantSchedule(event) {
     if (playoff) {
       status = playoff.bye ? 'bye' : playoff.winner ? 'complete' : playoff.ready ? 'scheduled' : 'waiting';
     }
+    if (status === 'scheduled' && match.id === activeMatch) status = 'scoring';
     const saved = status === 'complete' ? match.results.at(-1) : undefined;
     const points = saved && matchPoints(game, match, { red, blue }, saved);
     const timeline = points && timelineCheckpoints(saved.timeline, game);
@@ -28,7 +29,7 @@ export function participantSchedule(event) {
   return { id, name, game, teams, matches, ranks, skills };
 }
 
-export function participantPublisher(findEvent) {
+export function participantPublisher(findEvent, findActiveMatch) {
   let rooms;
   try { rooms = new Map(JSON.parse(sessionStorage.getItem(STORAGE_KEY)) ?? []); }
   catch { rooms = new Map(); }
@@ -58,7 +59,7 @@ export function participantPublisher(findEvent) {
     let changed = false;
     for (const id of rooms.keys()) {
       const event = findEvent(id);
-      const snapshot = event ? participantSchedule(event) : null;
+      const snapshot = event ? participantSchedule(event, findActiveMatch?.(id)) : null;
       const json = snapshot && JSON.stringify(snapshot);
       if (payloads.get(id)?.json === json) continue;
       payloads.set(id, { event: snapshot, json });
@@ -99,7 +100,7 @@ export function participantPublisher(findEvent) {
     const { id } = event;
     if (rooms.has(id)) return Promise.resolve(rooms.get(id));
     if (creating.has(id)) return creating.get(id);
-    const data = participantSchedule(event);
+    const data = participantSchedule(event, findActiveMatch?.(id));
     const request = remote('participants-create', { event: data }).then(room => {
       published.set(id, JSON.stringify(data));
       remember(id, room);

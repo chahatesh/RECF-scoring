@@ -114,21 +114,81 @@ export function createSchedule(event) {
     }
   }
 
-  let slot = 0;
-  let field = 0;
-  let occupied = new Set();
-  for (const match of matches) {
+  return assignSlots(event.fields, [], matches);
+}
+
+function assignSlots(fieldCount, scored, pending) {
+  let slot = Math.max(0, ...scored.map(match => match.slot));
+  const current = scored.filter(match => match.slot === slot);
+  const teams = new Set(current.flatMap(match => [...match.red, ...match.blue]));
+  const fields = new Set(current.map(match => match.field));
+  const available = Array.from({ length: fieldCount }, (_, i) => i + 1);
+  return pending.map(match => {
     const participants = [...match.red, ...match.blue];
-    if (field >= event.fields || participants.some(id => occupied.has(id))) {
-      slot++;
-      field = 0;
-      occupied = new Set();
+    const preferred = match.preferredField || 0;
+    let field = preferred ? (fields.has(preferred) ? undefined : preferred) : available.find(value => !fields.has(value));
+    if (!field || participants.some(id => teams.has(id))) {
+      if (++slot > 1600) throw new Error('The schedule has no more available time slots.');
+      teams.clear();
+      fields.clear();
+      field = preferred || 1;
     }
-    participants.forEach(id => occupied.add(id));
-    match.slot = slot;
-    match.field = ++field;
+    participants.forEach(id => teams.add(id));
+    fields.add(field);
+    return { ...match, slot, field };
+  });
+}
+
+export function qualificationCounts(event, exclude) {
+  const counts = new Map(event.teams.map(team => [team.id, 0]));
+  for (const match of qualifierMatches(event)) {
+    if (match.id === exclude) continue;
+    for (const id of [...match.red, ...match.blue]) {
+      if (!match.extras.includes(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
   }
-  return matches;
+  return counts;
+}
+
+export function pendingQualifications(event) {
+  return qualifierMatches(event).filter(match => !match.results.length);
+}
+
+function applyQualificationOrder(event, pending) {
+  if (event.playoffs) throw new Error('The qualification schedule is locked after playoffs are seeded.');
+  const scored = qualifierMatches(event).filter(match => match.results.length);
+  const other = event.matches.filter(match => match.stage !== 'qual');
+  event.matches = [...scored, ...assignSlots(event.fields, scored, pending), ...other];
+}
+
+export function saveQualification(event, { id, label, red, blue, preferredField, position }) {
+  const matches = qualifierMatches(event);
+  const pending = pendingQualifications(event);
+  const existing = id ? pending.find(match => match.id === id) : null;
+  if (id && !existing) throw new Error('Only unscored qualification matches can be edited.');
+  if (!existing && event.matches.length >= 1600) throw new Error('This event already has 1,600 matches.');
+  if (!label || label.length > 42 || matches.some(match => match.id !== id && match.label.toLowerCase() === label.toLowerCase())) {
+    throw new Error('Enter a unique match name.');
+  }
+  const size = minimumTeams(event.game) / 2;
+  const selected = [...red, ...blue];
+  if (red.length !== size || blue.length !== size || selected.some(team => !rosterTeam(event, team))
+    || new Set(selected).size !== selected.length) throw new Error(`Choose ${size * 2} different teams from the roster.`);
+  if (!Number.isInteger(preferredField) || preferredField < 0 || preferredField > event.fields) throw new Error('Choose a field from this event.');
+  const ordered = pending.filter(match => match.id !== id);
+  if (!Number.isInteger(position) || position < 0 || position > ordered.length) throw new Error('Choose a position in the remaining schedule.');
+  const original = existing ?? { id: uid(), stage: 'qual', custom: true, round: Math.max(1, ...matches.map(match => match.round)), extras: [], results: [] };
+  ordered.splice(position, 0, { ...original, label, red, blue, preferredField, extras: original.extras.filter(team => selected.includes(team)) });
+  applyQualificationOrder(event, ordered);
+}
+
+export function moveQualification(event, id, offset) {
+  const pending = pendingQualifications(event);
+  const index = pending.findIndex(match => match.id === id);
+  const target = index + offset;
+  if (index < 0 || target < 0 || target >= pending.length) return;
+  [pending[index], pending[target]] = [pending[target], pending[index]];
+  applyQualificationOrder(event, pending);
 }
 
 export function slotTime(event, match) {

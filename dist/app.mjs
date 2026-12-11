@@ -12,7 +12,6 @@ import { controllerButton, hostController, pairingPanel, startPhoneController } 
 import { showFieldDisplay } from './field-display.mjs';
 import { displayPublisher } from './display-sharing.mjs';
 import { participantPublisher, participantRankings } from './participant-sharing.mjs';
-import { enterView } from './motion.mjs';
 
 const $ = selector => document.querySelector(selector);
 const root = $('#main-content');
@@ -29,7 +28,6 @@ let context = null;
 let controlTarget = crypto.randomUUID();
 let toastTimeout;
 let updateCountdown;
-let renderedView;
 let awardsEvent;
 let recordedRun;
 let timedSamples = [];
@@ -82,15 +80,12 @@ function render({ moveFocus = false, preserve = false } = {}) {
   const focusData = selected && { ...selected };
   document.body.dataset.page = page;
   $('#topbar').innerHTML = statusBar();
-  let view = page;
   if (page === 'score') {
-    view = draftKey();
     root.innerHTML = scoreView(gameKey(), modeKey(), scorecard(), clock, context, state.sound);
     updateUndo();
     syncClock(true, true);
   } else if (page === 'event') {
     const event = activeEvent();
-    view = `event:${event?.id ?? ''}:${eventTab}`;
     root.innerHTML = eventView(state.events, event, eventTab, deskField, awardsEvent === event?.id);
   } else {
     root.innerHTML = historyView(state, historyFilters);
@@ -106,10 +101,6 @@ function render({ moveFocus = false, preserve = false } = {}) {
     const target = [...root.querySelectorAll('[data-action]')].find(node => node.dataset.action === focusData.action
       && node.dataset.value === focusData.value && node.dataset.id === focusData.id);
     target?.focus({ preventScroll: true });
-  }
-  if (renderedView !== view) {
-    renderedView = view;
-    enterView(root);
   }
   phoneHost.wake();
   participantShare.refresh();
@@ -1066,6 +1057,19 @@ const handlers = {
 };
 
 function startApp() {
+  const prompt = $('#github-star');
+  const starPromptKey = 'fielddesk-github-star-dismissed';
+  function hideStarPrompt() {
+    prompt.hidden = true;
+    try { localStorage.setItem(starPromptKey, '1'); } catch { /* The prompt stays closed for this visit. */ }
+  }
+  try { prompt.hidden = localStorage.getItem(starPromptKey) === '1'; }
+  catch { prompt.hidden = false; }
+  prompt.querySelector('a').addEventListener('click', hideStarPrompt);
+  prompt.querySelector('button').addEventListener('click', () => {
+    hideStarPrompt();
+    root.focus({ preventScroll: true });
+  });
   updateCountdown = countdownView(() => {
     if (clock.status === 'countdown') controlClock();
   });

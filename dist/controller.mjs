@@ -1,9 +1,9 @@
 import { GAMES, MODES, cleanCard, evaluate, number, setCardValue } from './rules.mjs';
 import { CALLS } from './event.mjs';
 import { renderCounters } from './score-view.mjs';
-import { badge, button, escapeHTML, icon, timeText } from './ui.mjs';
+import { button, escapeHTML, icon, matchCall, timeText } from './ui.mjs';
 import { countdownView } from './timer.mjs';
-import { enterView, scoreChanged } from './motion.mjs';
+import { scoreChanged } from './motion.mjs';
 import { rankings } from './audience-tables.mjs';
 
 const HOST_KEY = 'fielddesk-host-v1';
@@ -190,14 +190,14 @@ function competitionPanels(event, skills, canOpen, nextId, allowed) {
     const teams = [match.red, match.blue].map(side => side.map(id => escapeHTML(event.teams[id]?.number ?? '—')).join(' / '));
     const promote = match.editable && match.id !== nextId;
     const attributes = `data-phone="${promote ? 'queue-match' : 'open-match'}" data-match="${escapeHTML(match.id)}" ${allowed}`;
-    return `<li><div><strong>${escapeHTML(match.label)}</strong>${match.custom ? badge('Custom match') : ''}
-      <p>Field ${escapeHTML(match.field)}${match.time ? ` · ${escapeHTML(match.time)}` : ''}</p>
+    return `<li><div><strong>${escapeHTML(match.label)}</strong>${match.custom ? '<small>Custom match</small>' : ''}
+      <p>Field ${escapeHTML(match.field)}${match.time ? ` at ${escapeHTML(match.time)}` : ''}</p>
       <p>${teams.join(event.game === 'engage' ? ' + ' : ' vs ')}</p></div>
       ${canOpen ? `<button type="button" class="button small" ${attributes}>${promote ? 'Move up next' : 'Open scorecard'}</button>` : ''}</li>`;
   }).join('');
-  return `<details class="panel phone-competition" data-phone-panel="schedule"><summary>Upcoming matches</summary>
+  return `<details class="phone-competition" data-phone-panel="schedule"><summary>Upcoming matches</summary>
     ${rows ? `<ul class="phone-match-list">${rows}</ul>` : '<p class="arena-message">No matches queued.</p>'}</details>
-    <details class="panel phone-competition" data-phone-panel="rankings"><summary>Rankings</summary>
+    <details class="phone-competition" data-phone-panel="rankings"><summary>Rankings</summary>
       <div class="segmented" role="group" aria-label="Ranking type">
         <button type="button" data-phone="ranking-type" data-value="match" aria-pressed="${!skills}">Match</button>
         <button type="button" data-phone="ranking-type" data-value="skills" aria-pressed="${skills}">Skills</button></div>
@@ -219,7 +219,6 @@ export function startPhoneController(root) {
   let showSkillsRanking = false;
   let viewKey = '';
   let shownTarget;
-  let shownGroup;
   let loop;
   let checking = false;
   let heartbeatAt = 0;
@@ -260,7 +259,6 @@ export function startPhoneController(root) {
     updateCountdown(0);
     viewKey = '';
     shownTarget = undefined;
-    shownGroup = undefined;
   }
 
   function joinPage(code = '', error = '') {
@@ -436,18 +434,26 @@ export function startPhoneController(root) {
             <button class="button primary" type="button" data-phone="review" ${editsPending ? 'disabled' : allowed}>${icon('save')} Review score</button></div>`;
       } else {
         const item = snap.queue;
-        const editable = competition?.matches.some(match => match.id === item?.id && match.editable);
-        content = `<section class="panel phone-panel"><h1>${escapeHTML(snap.title || 'Scoring desk')}</h1>
-          <p>${item ? `Up next · ${escapeHTML(item.label)} · Field ${escapeHTML(item.field)}${item.time ? ` · ${escapeHTML(item.time)}` : ''}` : 'No match queued.'}</p>
-          ${item?.custom ? '<div>Custom match</div>' : ''}
-          ${item ? `<b>${escapeHTML(item.teams)}</b><button class="button primary" type="button" data-phone="next" ${moving ? 'disabled' : allowed}>Start next match</button>` : ''}
-          ${editable ? `<button class="button" type="button" data-phone="edit-match-teams" ${moving ? 'disabled' : allowed}>Edit teams</button>` : ''}
-          ${skills.length ? `<button class="button" type="button" data-phone="skills" ${moving ? 'disabled' : allowed}>Add skills run</button>` : ''}
-          ${snap.roster?.length ? `<button class="button" type="button" data-phone="roster" ${moving ? 'disabled' : allowed}>Team check-in</button>` : ''}
-          ${typeof snap.awards === 'boolean' ? `<button class="button" type="button" data-phone="awards" ${moving ? 'disabled' : allowed}>${snap.awards ? 'End awards' : 'Show awards'}</button>` : ''}</section>`;
+        const match = competition?.matches.find(entry => entry.id === item?.id);
+        const shared = competition?.game === 'engage';
+        const sides = match ? [
+          { label: shared ? 'Team 1' : 'Red alliance', numbers: match.red.map(id => competition.teams[id]?.number ?? '—') },
+          { label: shared ? 'Team 2' : 'Blue alliance', numbers: match.blue.map(id => competition.teams[id]?.number ?? '—') },
+        ] : [];
+        const ready = moving ? 'disabled' : allowed;
+        content = `<section class="phone-panel phone-queue">
+          <header><h1>${item ? 'Up next' : 'Scoring desk'}</h1>${snap.title ? `<p>${escapeHTML(snap.title)}</p>` : ''}</header>
+          ${item ? `${matchCall(item, sides)}<div class="phone-start">
+            <button class="button primary" type="button" data-phone="next" ${ready}>Start next match</button>
+            ${match?.editable ? `<button class="button" type="button" data-phone="edit-match-teams" ${ready}>Edit teams</button>` : ''}</div>` : '<p>No match queued.</p>'}
+          <div class="phone-secondary">
+            ${skills.length ? `<button class="button ghost" type="button" data-phone="skills" ${ready}>Add skills run</button>` : ''}
+            ${snap.roster?.length ? `<button class="button ghost" type="button" data-phone="roster" ${ready}>Team check-in</button>` : ''}
+            ${typeof snap.awards === 'boolean' ? `<button class="button ghost" type="button" data-phone="awards" ${ready}>${snap.awards ? 'End awards' : 'Show awards'}</button>` : ''}
+          </div></section>`;
       }
       root.innerHTML = `<div class="phone-header"><div class="phone-brand"><img src="./assets/fielddesk.svg" width="25" height="25" alt=""> Controller</div>
-        ${badge(online() ? 'Desk online' : 'Reconnecting', online() ? 'complete' : 'pending')}
+        <span class="phone-connection ${online() ? 'online' : ''}">${online() ? 'Desk online' : 'Reconnecting'}</span>
         <button class="button small ghost" data-phone="disconnect" type="button">Leave</button></div>${content}
         ${competitionPanels(competition, showSkillsRanking, snap.stage === 'queue', snap.queue?.id, moving ? 'disabled' : allowed)}`;
       const details = [...root.querySelectorAll('details')];
@@ -456,12 +462,10 @@ export function startPhoneController(root) {
         if (previous !== undefined) node.open = previous;
       });
       if (focusSelector) root.querySelector(focusSelector)?.focus({ preventScroll: true });
-      if (!sameMatch || shownGroup !== group) enterView(root.querySelector('.phone-fields, .phone-panel'));
-      else for (const node of root.querySelectorAll('[data-phone-score]')) {
+      if (sameMatch) for (const node of root.querySelectorAll('[data-phone-score]')) {
         scoreChanged(node, previousScores.get(node.dataset.phoneScore), node.textContent);
       }
       shownTarget = snap.target;
-      shownGroup = group;
       viewKey = key;
     }
     renderRoster();

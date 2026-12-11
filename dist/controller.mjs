@@ -184,15 +184,16 @@ export function pairingPanel(room, status) {
     </div></div><p>Keep the scoring desk open while you use the phone.</p>`;
 }
 
-function competitionPanels(event, skills, canOpen, allowed) {
+function competitionPanels(event, skills, canOpen, nextId, allowed) {
   if (!event) return '';
   const rows = event.matches.map(match => {
     const teams = [match.red, match.blue].map(side => side.map(id => escapeHTML(event.teams[id]?.number ?? '—')).join(' / '));
-    const attributes = `data-phone="open-match" data-match="${escapeHTML(match.id)}" ${allowed}`;
+    const promote = match.editable && match.id !== nextId;
+    const attributes = `data-phone="${promote ? 'queue-match' : 'open-match'}" data-match="${escapeHTML(match.id)}" ${allowed}`;
     return `<li><div><strong>${escapeHTML(match.label)}</strong>${match.custom ? badge('Custom match') : ''}
       <p>Field ${escapeHTML(match.field)}${match.time ? ` · ${escapeHTML(match.time)}` : ''}</p>
       <p>${teams.join(event.game === 'engage' ? ' + ' : ' vs ')}</p></div>
-      ${canOpen ? `<button type="button" class="button small" ${attributes}>Open scorecard</button>` : ''}</li>`;
+      ${canOpen ? `<button type="button" class="button small" ${attributes}>${promote ? 'Move up next' : 'Open scorecard'}</button>` : ''}</li>`;
   }).join('');
   return `<details class="panel phone-competition" data-phone-panel="schedule"><summary>Upcoming matches</summary>
     ${rows ? `<ul class="phone-match-list">${rows}</ul>` : '<p class="arena-message">No matches queued.</p>'}</details>
@@ -313,6 +314,8 @@ export function startPhoneController(root) {
       } else {
         if (dialog.open && dialog.querySelector(`[data-phone-form="${action}"]`)) dialog.close();
         if (action === 'save') warn('Result saved on the scoring desk');
+        if (action === 'queue-match') warn('Match moved up next');
+        if (action === 'edit-match-teams') warn('Match teams updated');
       }
     }
     for (const [id, sent] of waiting) {
@@ -395,7 +398,7 @@ export function startPhoneController(root) {
     const card = isScore ? projectedCard(snap) : null;
     const queuedActions = [...waiting.values()].map(entry => entry.command).filter(command => command.target === snap.target);
     const editsPending = queuedActions.some(command => SCORE_ACTIONS.has(command.action) || ['undo', 'save'].includes(command.action));
-    const moving = queuedActions.some(command => ['next', 'open-match', 'open-solo', 'awards'].includes(command.action));
+    const moving = queuedActions.some(command => ['next', 'open-match', 'queue-match', 'edit-match-teams', 'open-solo', 'awards'].includes(command.action));
     const skills = skillsTeams(snap);
     const key = JSON.stringify([snap.target, snap.stage, card, snap.timer?.status, snap.timer?.phase, snap.title,
       snap.subtitle, snap.queue, skills, snap.roster?.length, snap.awards, snap.canAdvance, snap.blocked, group, online(), editsPending, moving,
@@ -433,10 +436,12 @@ export function startPhoneController(root) {
             <button class="button primary" type="button" data-phone="review" ${editsPending ? 'disabled' : allowed}>${icon('save')} Review score</button></div>`;
       } else {
         const item = snap.queue;
+        const editable = competition?.matches.some(match => match.id === item?.id && match.editable);
         content = `<section class="panel phone-panel"><h1>${escapeHTML(snap.title || 'Scoring desk')}</h1>
           <p>${item ? `Up next · ${escapeHTML(item.label)} · Field ${escapeHTML(item.field)}${item.time ? ` · ${escapeHTML(item.time)}` : ''}` : 'No match queued.'}</p>
           ${item?.custom ? '<div>Custom match</div>' : ''}
           ${item ? `<b>${escapeHTML(item.teams)}</b><button class="button primary" type="button" data-phone="next" ${moving ? 'disabled' : allowed}>Start next match</button>` : ''}
+          ${editable ? `<button class="button" type="button" data-phone="edit-match-teams" ${moving ? 'disabled' : allowed}>Edit teams</button>` : ''}
           ${skills.length ? `<button class="button" type="button" data-phone="skills" ${moving ? 'disabled' : allowed}>Add skills run</button>` : ''}
           ${snap.roster?.length ? `<button class="button" type="button" data-phone="roster" ${moving ? 'disabled' : allowed}>Team check-in</button>` : ''}
           ${typeof snap.awards === 'boolean' ? `<button class="button" type="button" data-phone="awards" ${moving ? 'disabled' : allowed}>${snap.awards ? 'End awards' : 'Show awards'}</button>` : ''}</section>`;
@@ -444,7 +449,7 @@ export function startPhoneController(root) {
       root.innerHTML = `<div class="phone-header"><div class="phone-brand"><img src="./assets/fielddesk.svg" width="25" height="25" alt=""> Controller</div>
         ${badge(online() ? 'Desk online' : 'Reconnecting', online() ? 'complete' : 'pending')}
         <button class="button small ghost" data-phone="disconnect" type="button">Leave</button></div>${content}
-        ${competitionPanels(competition, showSkillsRanking, snap.stage === 'queue', moving ? 'disabled' : allowed)}`;
+        ${competitionPanels(competition, showSkillsRanking, snap.stage === 'queue', snap.queue?.id, moving ? 'disabled' : allowed)}`;
       const details = [...root.querySelectorAll('details')];
       if (viewKey && open.size) details.forEach((node, i) => {
         const previous = open.get(node.dataset.phonePanel ?? i);
@@ -602,6 +607,42 @@ export function startPhoneController(root) {
     dialog.showModal();
   }
 
+  function queuedTeamsForm() {
+    const snap = current.snapshot;
+    const match = competition?.matches.find(item => item.id === snap.queue?.id && item.editable);
+    if (!match) return;
+    const teams = Object.entries(competition.teams).sort(([, a], [, b]) => a.number.localeCompare(b.number, undefined, { numeric: true }));
+    const size = match.red.length;
+    const sides = ['red', 'blue'];
+    const fields = sides.flatMap((side, group) => match[side].map((selected, index) => {
+      const label = size === 1 ? `Team ${group + 1}` : `${side === 'red' ? 'Red' : 'Blue'} alliance · Team ${index + 1}`;
+      return `<label class="field">${label}<select name="${side}-${index}" required>${teams.map(([id, team]) =>
+        `<option value="${escapeHTML(id)}" ${id === selected ? 'selected' : ''}>${escapeHTML(team.number)}${team.name ? ` · ${escapeHTML(team.name)}` : ''}</option>`).join('')}</select></label>`;
+    })).join('');
+    dialog.innerHTML = `<form data-phone-form="edit-match-teams"><div class="modal-head"><h2 id="modal-heading">Edit ${escapeHTML(match.label)} teams</h2></div>
+      <div class="modal-body">${fields}<p class="form-error" role="alert" hidden></p></div>
+      <div class="modal-foot">${button('Cancel', 'unused', '', '', 'data-phone="cancel"')}
+        <button type="submit" class="button primary">Save teams</button></div></form>`;
+    const form = dialog.querySelector('form');
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!online() || current.snapshot.target !== snap.target) {
+        commandProblem('edit-match-teams', 'The match queue changed. Open the team assignments again.');
+        return;
+      }
+      const data = new FormData(form);
+      const selected = side => match[side].map((_, index) => data.get(`${side}-${index}`));
+      const red = selected('red');
+      const blue = selected('blue');
+      if (new Set([...red, ...blue]).size !== red.length + blue.length) {
+        commandProblem('edit-match-teams', 'Choose a different team for each spot.');
+        return;
+      }
+      if (queue('edit-match-teams', { value: { matchId: match.id, red, blue } })) event.submitter.disabled = true;
+    });
+    dialog.showModal();
+  }
+
   function review() {
     const snap = current.snapshot;
     const score = evaluate(snap.game, snap.mode, projectedCard(snap));
@@ -654,7 +695,8 @@ export function startPhoneController(root) {
     if (phone === 'ranking-type') { showSkillsRanking = item.dataset.value === 'skills'; render(); return; }
     if (!online()) return;
     if (phone === 'review') review();
-    else if (phone === 'open-match') queue(phone, { value: item.dataset.match });
+    else if (phone === 'open-match' || phone === 'queue-match') queue(phone, { value: item.dataset.match });
+    else if (phone === 'edit-match-teams') queuedTeamsForm();
     else if (phone === 'skills') skillsForm();
     else if (phone === 'roster') showRoster();
     else if (phone === 'team-status') queue(phone, { value: {

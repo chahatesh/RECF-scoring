@@ -1,7 +1,7 @@
 import { GAMES, MODES, TIERS, ZONES, blankCard, cleanCard, evaluate, goalName, number, setCardValue } from './rules.mjs';
 import { CALLS, addEngageTiebreak, beginAchievePlayoffs, beginEngageFinals, createSchedule, editableResult, eventChampion, finalsEligible,
   makeEvent, makeTeam, matchReady, matchSlots, minimumTeams, moveQualification, nextMatch, parseRoster, pendingQualifications,
-  qualificationCounts, qualifierMatches, resolvePlayoff, rosterTeam, saveQualification, slotTime, uid } from './event.mjs';
+  promoteQualification, qualificationCounts, qualifierMatches, resolvePlayoff, rosterTeam, saveQualification, slotTime, uid } from './event.mjs';
 import { badge, brandButton, button, dateText, escapeHTML, icon } from './ui.mjs';
 import { scoreView, refreshScore } from './score-view.mjs';
 import { eventView, historyEntries, historyView, teamNumbers } from './event-view.mjs';
@@ -192,7 +192,7 @@ function phoneCompetition() {
     && !(context?.kind === 'match' && context.id === match.id));
   return { id: event.id, name: event.name, ...participantRankings(event), matches: matches.map(match => ({
     id: match.id, label: match.label, field: match.field, time: slotTime(event, match), ...matchSlots(event, match),
-    custom: Boolean(match.custom), status: 'scheduled',
+    custom: Boolean(match.custom), editable: match.stage === 'qual' && !event.playoffs, status: 'scheduled',
   })) };
 }
 
@@ -209,7 +209,7 @@ function controlSnapshot() {
         id: team.id, number: team.number, checked: team.checked, inspected: team.inspected, attempts,
       })) : undefined,
       awards: eventChampion(event) ? awardsEvent === event.id : undefined,
-      queue: pending ? { label: pending.label, field: pending.field, time: slotTime(event, pending), custom: Boolean(pending.custom),
+      queue: pending ? { id: pending.id, label: pending.label, field: pending.field, time: slotTime(event, pending), custom: Boolean(pending.custom),
         teams: `${red}${event.game === 'engage' ? ' + ' : ' vs '}${blue}` } : null };
   }
   const game = gameKey();
@@ -230,10 +230,38 @@ function updateConnectionStatus(status) {
   if (label) label.textContent = status === 'connected' ? 'Phone connected' : status === 'waiting' ? 'Waiting for phone' : 'Reconnecting';
 }
 
+function changePhoneQueue(action, value, next) {
+  const event = activeEvent();
+  const id = action === 'queue-match' ? value : value.matchId;
+  const pending = pendingQualifications(event);
+  const match = byId(pending, id);
+  if (!match || event.playoffs || (deskField && match.field !== deskField)) throw new Error('That qualification match is no longer queued.');
+  if (action === 'queue-match') {
+    promoteQualification(event, id, deskField);
+  } else {
+    if (id !== next?.id) throw new Error('The next match changed. Open its team assignments again.');
+    const { red, blue } = value;
+    if (JSON.stringify([red, blue]) === JSON.stringify([match.red, match.blue])) return;
+    const draft = state.drafts[`match:${event.id}:${id}:0`];
+    if (draft && JSON.stringify(cleanCard(event.game, 'alliance', draft)) !== JSON.stringify(blankCard(event.game, 'alliance'))) {
+      throw new Error('Clear the draft score at the desk before changing the teams.');
+    }
+    saveQualification(event, { id, label: match.label, red, blue,
+      preferredField: deskField || match.preferredField || 0, position: pending.indexOf(match) });
+  }
+  controlTarget = crypto.randomUUID();
+  persist(action === 'queue-match' ? `${match.label} is up next` : 'Match teams updated');
+  render();
+}
+
 function runPhoneAction(command) {
   const current = controlSnapshot();
   if (command.target !== current.target) throw new Error('The desk moved to another match. Check the current scorecard.');
   if (current.blocked) throw new Error('Finish the open dialog at the scoring desk.');
+  if (['queue-match', 'edit-match-teams'].includes(command.action) && current.stage === 'queue') {
+    changePhoneQueue(command.action, command.value, current.queue);
+    return;
+  }
   if (['next', 'open-match'].includes(command.action) && current.stage === 'queue') {
     const event = activeEvent();
     const match = command.action === 'next' ? nextMatch(event, deskField) : byId(event.matches, command.value);

@@ -9,7 +9,7 @@ const RECONNECT_MS = 15_000;
 const REQUEST_LIMIT = 32 * 1024;
 const DISPLAY_LIMIT = 1024 * 1024;
 const COMMAND_TTL = 20_000;
-const ACTIONS = new Set(['step', 'set', 'toggle', 'roller', 'stop', 'clock', 'reset-clock', 'undo', 'save', 'next', 'open-match', 'open-solo', 'team-status', 'awards']);
+const ACTIONS = new Set(['step', 'set', 'toggle', 'roller', 'stop', 'clock', 'reset-clock', 'undo', 'save', 'next', 'open-match', 'queue-match', 'edit-match-teams', 'open-solo', 'team-status', 'awards']);
 const REMOTE = {
   ready: async () => { throw new Error('Controller storage unavailable'); },
 };
@@ -43,7 +43,12 @@ function validateCommand(cmd) {
   if (cmd.action === 'set' || cmd.action === 'stop') return Number.isInteger(cmd.value) && cmd.value >= 0 && cmd.value <= 500;
   if (cmd.action === 'clock') return ['ready', 'countdown', 'running', 'paused', 'break', 'done'].includes(cmd.value);
   if (cmd.action === 'roller') return ['red', 'blue', 'yellow'].includes(cmd.value);
-  if (cmd.action === 'open-match') return validId(cmd.value);
+  if (['open-match', 'queue-match'].includes(cmd.action)) return validId(cmd.value);
+  if (cmd.action === 'edit-match-teams') {
+    const change = cmd.value;
+    const side = ids => Array.isArray(ids) && ids.length >= 1 && ids.length <= 2 && ids.every(validId);
+    return isObject(change) && validId(change.matchId) && side(change.red) && side(change.blue);
+  }
   if (cmd.action === 'open-solo') return isObject(cmd.value) && validId(cmd.value.teamId) && ['driving', 'coding'].includes(cmd.value.mode);
   if (cmd.action === 'team-status') return isObject(cmd.value) && validId(cmd.value.teamId)
     && ['checked', 'inspected'].includes(cmd.value.field) && typeof cmd.value.value === 'boolean';
@@ -160,10 +165,11 @@ function participantEvent(event, controller = false) {
     if (!isObject(match) || !Number.isInteger(match.field) || match.field < 1 || match.field > 4
       || !['scheduled', 'scoring', 'complete', 'waiting', 'bye'].includes(match.status)) reject(400, 'Invalid participant match.');
     const result = match.status === 'complete' && match.result !== undefined ? publicResult(match.result) : undefined;
-    if (controller && (!validId(match.id) || typeof match.custom !== 'boolean')) reject(400, 'Invalid controller match.');
+    if (controller && (!validId(match.id) || typeof match.custom !== 'boolean'
+      || (match.editable !== undefined && typeof match.editable !== 'boolean'))) reject(400, 'Invalid controller match.');
     return { label: cleanText(match.label, 42), field: match.field, time: cleanText(match.time, 12),
       red: side(match.red), blue: side(match.blue), status: match.status, ...(result && { result }),
-      ...(controller && { id: match.id, custom: match.custom }) };
+      ...(controller && { id: match.id, custom: match.custom, ...(match.editable !== undefined && { editable: match.editable }) }) };
   });
   const ranking = row => {
     if (!Array.isArray(row) || !Number.isInteger(row[0]) || row[0] < 1 || row[0] > 128
@@ -344,8 +350,13 @@ export function remoteAPI(env = process.env, suppliedStore) {
         for (const { id, action, key, value, target } of commands) {
           if (known.has(id)) continue;
           if (target !== room.snapshot.target) reject(409, 'The desk changed matches. Check the current scorecard.');
-          if (action === 'open-match' && (room.snapshot.stage !== 'queue' || !room.competition?.matches.some(match => match.id === value))) {
-            reject(409, 'That match is no longer ready to score.');
+          if (['open-match', 'queue-match', 'edit-match-teams'].includes(action)) {
+            const matchId = action === 'edit-match-teams' ? value.matchId : value;
+            const match = room.competition?.matches.find(item => item.id === matchId);
+            if (room.snapshot.stage !== 'queue' || !match || (action !== 'open-match' && !match.editable)
+              || (action === 'edit-match-teams' && room.snapshot.queue?.id !== matchId)) {
+              reject(409, 'That match is no longer available in the queue.');
+            }
           }
           if (room.commands.length >= 40) reject(429, 'The desk is catching up. Try again in a moment.');
           room.commands.push({ id, action, key, value, target, issued: now, phone: tokenHash });

@@ -192,6 +192,15 @@ export function moveQualification(event, id, offset) {
   applyQualificationOrder(event, pending);
 }
 
+export function promoteQualification(event, id, field = 0) {
+  const pending = pendingQualifications(event);
+  const index = pending.findIndex(match => match.id === id);
+  if (index < 0) throw new Error('That qualification match is no longer queued.');
+  const [match] = pending.splice(index, 1);
+  pending.unshift(field ? { ...match, preferredField: field } : match);
+  applyQualificationOrder(event, pending);
+}
+
 export function slotTime(event, match) {
   if (!event.start || match.slot === undefined) return '';
   const [hour, minutes] = event.start.split(':').map(Number);

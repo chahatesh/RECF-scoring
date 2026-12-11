@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { siteServer } from '../server/index.mjs';
 import { memoryRooms } from '../server/rooms.mjs';
 import { blankCard, cleanCard, evaluate, limitFor } from '../dist/rules.mjs';
-import { createSchedule, makeEvent, matchPoints, moveQualification, nextMatch, parseRoster, qualificationCounts, saveQualification } from '../dist/event.mjs';
+import { createSchedule, makeEvent, matchPoints, moveQualification, nextMatch, parseRoster, promoteQualification, qualificationCounts, saveQualification } from '../dist/event.mjs';
 import { MatchClock } from '../dist/timer.mjs';
 import { participantSchedule } from '../dist/participant-sharing.mjs';
 import { recordTimedScore, scoreAt, timelineCheckpoints, validTimeline } from '../dist/score-timeline.mjs';
@@ -38,6 +38,27 @@ test('custom matches and reorders preserve recorded slots and prevent team and f
   assert.equal(imported.matches[2].preferredField, 2);
 });
 
+test('promoting a later match and changing its teams reflows the queue around recorded matches', () => {
+  const event = makeEvent('engage', 'Phone queue', { fields: 2, start: '09:00' });
+  event.teams = parseRoster('101A\n202B\n303C\n404D', []).teams;
+  const [a, b, c, d] = event.teams.map(team => team.id);
+  const add = (label, red, blue, position) => saveQualification(event, { label, red: [red], blue: [blue], preferredField: 0, position });
+  add('Opening', a, b, 0);
+  add('Originally next', c, d, 1);
+  add('Later', c, a, 2);
+  const [recorded, skipped, later] = event.matches;
+  recorded.results.push({ at: Date.now(), card: blankCard('engage', 'alliance'), calls: {}, note: '' });
+  promoteQualification(event, later.id, 2);
+  assert.equal(nextMatch(event, 2).id, later.id);
+  assert.deepEqual(event.matches.map(match => match.id), [recorded.id, later.id, skipped.id]);
+  saveQualification(event, { id: later.id, label: later.label, red: [c], blue: [d], preferredField: 2, position: 0 });
+  assert.deepEqual(event.matches.map(match => [match.label, match.slot, match.field]), [
+    ['Opening', 0, 1], ['Later', 0, 2], ['Originally next', 1, 1],
+  ]);
+  assert.equal(event.matches[0], recorded);
+  assert.throws(() => promoteQualification(event, recorded.id, 2), /no longer queued/);
+});
+
 test('four controllers share a desk while acknowledgements and disconnects stay per device', async t => {
   const app = siteServer({ store: memoryRooms() });
   app.listen(0, '127.0.0.1');
@@ -63,12 +84,14 @@ test('four controllers share a desk while acknowledgements and disconnects stay 
   assert.equal((await post('read', controller)).status, 404);
   assert.equal((await post('join', controller)).status, 200);
   const matchId = randomUUID();
+  const laterId = randomUUID();
   const redId = randomUUID();
   const blueId = randomUUID();
   const competition = { id: randomUUID(), name: 'Spring scrimmage', game: 'engage',
     teams: { [redId]: { number: '100A', name: '' }, [blueId]: { number: '200B', name: '' } },
     ranks: [[1, redId, 10]], skills: [],
-    matches: [{ id: matchId, label: 'Custom qualifier', red: [redId], blue: [blueId], field: 1, time: '', custom: true, status: 'scheduled' }] };
+    matches: [{ id: matchId, label: 'Custom qualifier', red: [redId], blue: [blueId], field: 1, time: '', custom: true, editable: true, status: 'scheduled' },
+      { id: laterId, label: 'Later qualifier', red: [redId], blue: [blueId], field: 1, time: '', custom: false, editable: true, status: 'scheduled' }] };
   const second = { code, token: randomBytes(32).toString('hex') };
   assert.equal((await post('join', second)).status, 200);
   for (let index = 0; index < 2; index++) {
@@ -108,7 +131,7 @@ test('four controllers share a desk while acknowledgements and disconnects stay 
   assert.equal((await post('command', { ...second, command: anotherStep })).status, 200);
   assert.equal((await post('leave', controller)).status, 200);
   assert.deepEqual((await post('peek', host)).data.commands.map(item => item.id), [anotherStep.id]);
-  assert.equal((await post('host', { ...host, acks: [{ id: anotherStep.id, ok: true }], snapshot: { ...snapshot, stage: 'queue' }, competition })).status, 200);
+  assert.equal((await post('host', { ...host, acks: [{ id: anotherStep.id, ok: true }], snapshot: { ...snapshot, stage: 'queue', queue: { id: matchId } }, competition })).status, 200);
   const overview = await post('read', { ...second, heartbeat: false });
   assert.deepEqual(overview.data.competition, competition);
   const unchanged = await post('read', { ...second, heartbeat: false, competitionRevision: overview.data.competitionRevision });
@@ -117,6 +140,12 @@ test('four controllers share a desk while acknowledgements and disconnects stay 
   assert.equal((await post('command', { ...second, command: { ...select, value: randomUUID() } })).status, 409);
   assert.equal((await post('command', { ...second, command: select })).status, 200);
   assert.equal((await post('peek', host)).data.commands[0].value, matchId);
+  const edit = { target, id: randomUUID(), action: 'edit-match-teams', value: { matchId, red: [blueId], blue: [redId] } };
+  assert.equal((await post('command', { ...second, command: { ...edit, value: { ...edit.value, matchId: laterId } } })).status, 409);
+  assert.equal((await post('command', { ...second, command: edit })).status, 200);
+  const promote = { target, id: randomUUID(), action: 'queue-match', value: laterId };
+  assert.equal((await post('command', { ...second, command: promote })).status, 200);
+  assert.deepEqual((await post('peek', host)).data.commands.map(item => item.action), ['open-match', 'edit-match-teams', 'queue-match']);
   assert.equal((await post('close', host)).status, 200);
   assert.equal((await post('read', controller)).status, 404);
   assert.equal((await post('read', second)).status, 404);

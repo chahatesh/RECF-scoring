@@ -9,7 +9,7 @@ const RECONNECT_MS = 15_000;
 const REQUEST_LIMIT = 32 * 1024;
 const DISPLAY_LIMIT = 1024 * 1024;
 const COMMAND_TTL = 20_000;
-const ACTIONS = new Set(['step', 'set', 'toggle', 'roller', 'stop', 'clock', 'reset-clock', 'undo', 'save', 'next', 'open-solo', 'team-status', 'awards']);
+const ACTIONS = new Set(['step', 'set', 'toggle', 'roller', 'stop', 'clock', 'reset-clock', 'undo', 'save', 'next', 'open-match', 'open-solo', 'team-status', 'awards']);
 const REMOTE = {
   ready: async () => { throw new Error('Controller storage unavailable'); },
 };
@@ -43,6 +43,7 @@ function validateCommand(cmd) {
   if (cmd.action === 'set' || cmd.action === 'stop') return Number.isInteger(cmd.value) && cmd.value >= 0 && cmd.value <= 500;
   if (cmd.action === 'clock') return ['ready', 'countdown', 'running', 'paused', 'break', 'done'].includes(cmd.value);
   if (cmd.action === 'roller') return ['red', 'blue', 'yellow'].includes(cmd.value);
+  if (cmd.action === 'open-match') return validId(cmd.value);
   if (cmd.action === 'open-solo') return isObject(cmd.value) && validId(cmd.value.teamId) && ['driving', 'coding'].includes(cmd.value.mode);
   if (cmd.action === 'team-status') return isObject(cmd.value) && validId(cmd.value.teamId)
     && ['checked', 'inspected'].includes(cmd.value.field) && typeof cmd.value.value === 'boolean';
@@ -94,11 +95,15 @@ function phoneRoom(room) {
   delete room.phoneSeen;
 }
 
-const phoneView = (room, now, token) => ({
-  snapshot: room.snapshot, hostOnline: now - room.hostSeen < RECONNECT_MS,
-  acknowledgements: room.acks.filter(entry => (entry.phone ?? room.phone) === token).map(({ phone, ...entry }) => entry),
-  snapshotAge: now - room.hostSeen,
-});
+function phoneView(room, now, token, knownRevision = 0) {
+  const competitionRevision = room.competitionRevision ?? 0;
+  return {
+    snapshot: room.snapshot, hostOnline: now - room.hostSeen < RECONNECT_MS,
+    acknowledgements: room.acks.filter(entry => (entry.phone ?? room.phone) === token).map(({ phone, ...entry }) => entry),
+    snapshotAge: now - room.hostSeen, competitionRevision,
+    ...(competitionRevision !== knownRevision && { competition: room.competition ?? null }),
+  };
+}
 const hostView = (room, now) => ({
   connected: Object.values(phones(room)).some(seen => now - seen < RECONNECT_MS),
   paired: Object.keys(phones(room)).length > 0,
@@ -121,7 +126,7 @@ function displayEvent(event) {
   return event;
 }
 
-function participantEvent(event) {
+function participantEvent(event, controller = false) {
   if (!displayEvent(event) || !validId(event.id) || !['engage', 'achieve'].includes(event.game)
     || typeof event.name !== 'string' || !event.name.trim() || event.name.length > 100
     || Object.keys(event.teams).length > 128 || event.matches.length > 1600
@@ -155,8 +160,10 @@ function participantEvent(event) {
     if (!isObject(match) || !Number.isInteger(match.field) || match.field < 1 || match.field > 4
       || !['scheduled', 'scoring', 'complete', 'waiting', 'bye'].includes(match.status)) reject(400, 'Invalid participant match.');
     const result = match.status === 'complete' && match.result !== undefined ? publicResult(match.result) : undefined;
+    if (controller && (!validId(match.id) || typeof match.custom !== 'boolean')) reject(400, 'Invalid controller match.');
     return { label: cleanText(match.label, 42), field: match.field, time: cleanText(match.time, 12),
-      red: side(match.red), blue: side(match.blue), status: match.status, ...(result && { result }) };
+      red: side(match.red), blue: side(match.blue), status: match.status, ...(result && { result }),
+      ...(controller && { id: match.id, custom: match.custom }) };
   });
   const ranking = row => {
     if (!Array.isArray(row) || !Number.isInteger(row[0]) || row[0] < 1 || row[0] > 128
@@ -167,6 +174,12 @@ function participantEvent(event) {
   };
   return { id: event.id, name: event.name, game: event.game, teams, matches,
     ranks: event.ranks.map(ranking), skills: event.skills.map(ranking) };
+}
+
+function updateCompetition(room, data) {
+  if (data === undefined) return;
+  room.competition = data === null ? null : participantEvent(data, true);
+  room.competitionRevision = (room.competitionRevision ?? 0) + 1;
 }
 
 export function remoteAPI(env = process.env, suppliedStore) {
@@ -243,7 +256,11 @@ export function remoteAPI(env = process.env, suppliedStore) {
       if (req.headers.origin && req.headers.origin !== origin) reject(403, 'Open the controller from FieldDesk.');
       const operation = path.slice('/api/remote/'.length);
       const audience = /^(display|participants)-(create|sync|read|close)$/.exec(operation);
-      const body = await readJSON(req, audience && ['create', 'sync'].includes(audience[2]) ? DISPLAY_LIMIT : REQUEST_LIMIT);
+      const largeRequest = ['create', 'host'].includes(operation) || (audience && ['create', 'sync'].includes(audience[2]));
+      const body = await readJSON(req, largeRequest ? DISPLAY_LIMIT : REQUEST_LIMIT);
+      if (['create', 'host'].includes(operation) && Buffer.byteLength(JSON.stringify(body.snapshot ?? null)) > REQUEST_LIMIT) {
+        reject(413, 'The controller snapshot is too large.');
+      }
       const now = Date.now();
       if (audience) {
         const [, kind, action] = audience;
@@ -261,6 +278,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
           code, host: digest(token), phones: {}, snapshot: body.snapshot,
           hostSeen: now, expires: now + SESSION_MS, commands: [], acks: [],
         };
+        updateCompetition(room, body.competition);
         if (!await store.create(room)) reject(429, 'Could not create a session. Try connecting again.');
         const url = new URL('/?controller=1', origin);
         url.hash = code;
@@ -275,7 +293,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
         const desk = operation === 'peek';
         const result = await store.inspect(body.code, room => {
           if (room.kind || (desk ? room.host !== tokenHash : !Object.hasOwn(phones(room), tokenHash))) noSession();
-          return desk ? hostView(room, now) : phoneView(room, now, tokenHash);
+          return desk ? hostView(room, now) : phoneView(room, now, tokenHash, body.competitionRevision);
         });
         if (result === null) noSession();
         return send(res, 200, result);
@@ -295,6 +313,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
           if (room.host !== tokenHash) noSession();
           if (operation === 'close') { room.closed = true; return { closed: true }; }
           if (!validateSnapshot(body.snapshot) || !Array.isArray(body.acks) || body.acks.length > 40) reject(400, 'Invalid desk update.');
+          updateCompetition(room, body.competition);
           const queued = new Map(room.commands.map(command => [command.id, command.phone]));
           const acks = body.acks.filter(item => isObject(item) && validId(item.id) && typeof item.ok === 'boolean' && queued.has(item.id));
           const confirmed = new Set(acks.map(item => item.id));
@@ -314,7 +333,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
           return { left: true };
         }
         room.phones[tokenHash] = now;
-        if (operation === 'read') return phoneView(room, now, tokenHash);
+        if (operation === 'read') return phoneView(room, now, tokenHash, body.competitionRevision);
         if (now - room.hostSeen >= RECONNECT_MS) reject(409, 'The scoring desk is offline. Please retry after it reconnects.');
         const commands = body.commands ?? [body.command];
         if (!Array.isArray(commands) || !commands.length || commands.length > 40 || !commands.every(validateCommand)) {
@@ -325,6 +344,9 @@ export function remoteAPI(env = process.env, suppliedStore) {
         for (const { id, action, key, value, target } of commands) {
           if (known.has(id)) continue;
           if (target !== room.snapshot.target) reject(409, 'The desk changed matches. Check the current scorecard.');
+          if (action === 'open-match' && (room.snapshot.stage !== 'queue' || !room.competition?.matches.some(match => match.id === value))) {
+            reject(409, 'That match is no longer ready to score.');
+          }
           if (room.commands.length >= 40) reject(429, 'The desk is catching up. Try again in a moment.');
           room.commands.push({ id, action, key, value, target, issued: now, phone: tokenHash });
           known.add(id);

@@ -9,6 +9,8 @@ const attrib = (id, extra = '') => `data-id="${escapeHTML(id)}" ${extra}`;
 const showNum = result => `<span class="num">${escapeHTML(result)}</span>`;
 const roundNumber = value => value.toFixed(2);
 const statusFor = match => match.results.length ? badge('Scored', 'complete') : badge('Scheduled', 'pending');
+const customMatchButton = event => !event.playoffs && event.matches.length < 1600
+  ? button('Add custom match', 'new-custom-match', 'plus', 'small', event.teams.length < minimumTeams(event.game) ? 'disabled' : '') : '';
 const qualificationStatus = pending => pending
   ? `<span class="desk-status">${pending} qualification ${pending === 1 ? 'match' : 'matches'} left</span>`
   : '';
@@ -67,7 +69,8 @@ function deskView(event, field) {
       : `<div class="on-deck queue-empty"><p>${field && nextMatch(event) ? 'No matches are queued on this field.' : 'No matches are ready to score.'}</p>
         ${event.playoffs ? button('View playoffs', 'event-tab', 'next', 'small', 'data-value="playoffs"') : ''}</div>`;
   return `<div class="stack"><section class="panel match-desk"><div class="panel-head between">
-    <div class="desk-heading"><h2>Next on the field</h2>${qualifiers.length ? qualificationStatus(pending) : ''}</div>${fieldFilter}</div>
+    <div class="desk-heading"><h2>Next on the field</h2>${qualifiers.length ? qualificationStatus(pending) : ''}</div>
+    <div class="actions">${fieldFilter}${customMatchButton(event)}</div></div>
     ${queue}
     </section>${done.length ? `<section class="panel recent-results"><div class="panel-head"><h2>Recently scored</h2></div>${table(['Match', 'Field', 'Score', 'Action'], done.map(row => `<tr>
       <td><b class="num">${escapeHTML(row.label)}</b></td><td class="num">${row.field}</td><td>${scorePair(matchPoints(event.game, row, matchSlots(event, row)))}</td>
@@ -76,15 +79,15 @@ function deskView(event, field) {
 
 function scheduleView(event) {
   const matches = qualifierMatches(event);
-  const addMatch = !event.playoffs && event.matches.length < 1600 ? button('Add custom match', 'new-custom-match', 'plus', 'small') : '';
+  const addMatch = customMatchButton(event);
   if (!matches.length) {
     const minimum = minimumTeams(event.game);
     const ready = event.teams.length >= minimum;
     return empty('calendar', 'Build the match schedule', ready
       ? `Schedule ${event.rounds} ranked matches per team across ${event.fields} ${event.fields === 1 ? 'field' : 'fields'}.`
-      : `Add at least ${minimum} teams to schedule ${GAMES[event.game].name} alliance matches.`,
+      : `Add at least ${minimum} teams to schedule or assign ${GAMES[event.game].name} matches.`,
     ready ? button('Generate schedule', 'make-schedule', 'calendar', 'primary') + addMatch
-      : button('Add team', 'new-team', 'plus', 'primary'));
+      : button('Add team', 'new-team', 'plus', 'primary') + addMatch);
   }
   const unscored = pendingQualifications(event);
   const positions = new Map(unscored.map((match, index) => [match.id, index]));

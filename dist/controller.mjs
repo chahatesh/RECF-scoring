@@ -4,6 +4,7 @@ import { renderCounters } from './score-view.mjs';
 import { badge, button, escapeHTML, icon, timeText } from './ui.mjs';
 import { countdownView } from './timer.mjs';
 import { enterView, scoreChanged } from './motion.mjs';
+import { rankings } from './audience-tables.mjs';
 
 const HOST_KEY = 'fielddesk-host-v1';
 const PHONE_KEY = 'fielddesk-phone-v1';
@@ -50,6 +51,9 @@ export function hostController(snapshot, runCommand, onStatus) {
   let polling = false;
   let dirty = true;
   let publishedAt = 0;
+  let competition = null;
+  let competitionKey;
+  let competitionPending = false;
   const acknowledgements = new Map();
   const seen = new Map();
 
@@ -68,16 +72,18 @@ export function hostController(snapshot, runCommand, onStatus) {
     if (!room || polling) return;
     polling = true;
     const current = room;
-    const publish = dirty || acknowledgements.size || Date.now() - publishedAt >= HOST_HEARTBEAT_MS;
+    const publish = dirty || competitionPending || acknowledgements.size || Date.now() - publishedAt >= HOST_HEARTBEAT_MS;
+    const competitionUpdate = competitionPending ? competition : undefined;
     let delay;
     try {
       const credentials = { code: current.code, token: current.token };
       if (publish) dirty = false;
       const result = await remote(publish ? 'host' : 'peek', publish
-        ? { ...credentials, snapshot: snapshot(), acks: [...acknowledgements.values()] } : credentials);
+        ? { ...credentials, snapshot: snapshot(), acks: [...acknowledgements.values()], competition: competitionUpdate } : credentials);
       if (!sameRoom(current, room)) return;
       if (publish) {
         acknowledgements.clear();
+        if (competitionUpdate === competition) competitionPending = false;
         publishedAt = Date.now();
       }
       report(result.connected ? 'connected' : result.paired ? 'reconnecting' : 'waiting');
@@ -95,7 +101,7 @@ export function hostController(snapshot, runCommand, onStatus) {
         }
         acknowledgements.set(command.id, ack);
       }
-      delay = dirty || acknowledgements.size ? 0 : result.connected ? 140 : 400;
+      delay = dirty || competitionPending || acknowledgements.size ? 0 : result.connected ? 140 : 400;
     } catch (error) {
       dirty = true;
       if (sameRoom(current, room) && error.status === 404) {
@@ -117,7 +123,9 @@ export function hostController(snapshot, runCommand, onStatus) {
     get status() { return status; },
     async connect() {
       if (!room) {
-        room = await remote('create', { snapshot: snapshot() });
+        const event = competition;
+        room = await remote('create', { snapshot: snapshot(), competition: event ?? undefined });
+        if (event === competition) competitionPending = false;
         access(HOST_KEY, room);
         seen.clear();
         acknowledgements.clear();
@@ -146,6 +154,14 @@ export function hostController(snapshot, runCommand, onStatus) {
       dirty = true;
       if (!polling) schedule(0);
     },
+    setCompetition(next) {
+      const key = JSON.stringify(next);
+      if (competitionKey === key) return;
+      competition = next;
+      competitionKey = key;
+      competitionPending = true;
+      if (!polling) schedule(0);
+    },
   };
 }
 
@@ -168,6 +184,25 @@ export function pairingPanel(room, status) {
     </div></div><p>Keep the scoring desk open while you use the phone.</p>`;
 }
 
+function competitionPanels(event, skills, canOpen, allowed) {
+  if (!event) return '';
+  const rows = event.matches.map(match => {
+    const teams = [match.red, match.blue].map(side => side.map(id => escapeHTML(event.teams[id]?.number ?? '—')).join(' / '));
+    const attributes = `data-phone="open-match" data-match="${escapeHTML(match.id)}" ${allowed}`;
+    return `<li><div><strong>${escapeHTML(match.label)}</strong>${match.custom ? badge('Custom match') : ''}
+      <p>Field ${escapeHTML(match.field)}${match.time ? ` · ${escapeHTML(match.time)}` : ''}</p>
+      <p>${teams.join(event.game === 'engage' ? ' + ' : ' vs ')}</p></div>
+      ${canOpen ? `<button type="button" class="button small" ${attributes}>Open scorecard</button>` : ''}</li>`;
+  }).join('');
+  return `<details class="panel phone-competition" data-phone-panel="schedule"><summary>Upcoming matches</summary>
+    ${rows ? `<ul class="phone-match-list">${rows}</ul>` : '<p class="arena-message">No matches queued.</p>'}</details>
+    <details class="panel phone-competition" data-phone-panel="rankings"><summary>Rankings</summary>
+      <div class="segmented" role="group" aria-label="Ranking type">
+        <button type="button" data-phone="ranking-type" data-value="match" aria-pressed="${!skills}">Match</button>
+        <button type="button" data-phone="ranking-type" data-value="skills" aria-pressed="${skills}">Skills</button></div>
+      <div class="table-scroll">${rankings(event, skills)}</div></details>`;
+}
+
 export function startPhoneController(root) {
   const shell = document.querySelector('#app');
   const dialog = document.querySelector('#modal');
@@ -178,6 +213,9 @@ export function startPhoneController(root) {
   document.title = 'FieldDesk controller';
   let credentials = access(PHONE_KEY);
   let current;
+  let competition;
+  let competitionRevision = 0;
+  let showSkillsRanking = false;
   let viewKey = '';
   let shownTarget;
   let shownGroup;
@@ -212,6 +250,9 @@ export function startPhoneController(root) {
     heartbeatAt = 0;
     credentials = null;
     current = undefined;
+    competition = undefined;
+    competitionRevision = 0;
+    showSkillsRanking = false;
     waiting.clear();
     access(PHONE_KEY, null);
     if (dialog.open) dialog.close();
@@ -258,6 +299,8 @@ export function startPhoneController(root) {
   }
 
   function accept(data) {
+    if (Object.hasOwn(data, 'competition')) competition = data.competition;
+    competitionRevision = data.competitionRevision ?? 0;
     current = data;
     latestResponseAt = Date.now();
     for (const entry of data.acknowledgements) {
@@ -293,7 +336,7 @@ export function startPhoneController(root) {
     const heartbeat = Date.now() - heartbeatAt >= PHONE_HEARTBEAT_MS;
     let retry = false;
     try {
-      const data = await remote('read', { ...active, heartbeat });
+      const data = await remote('read', { ...active, heartbeat, competitionRevision });
       if (!sameRoom(active, credentials)) return;
       if (heartbeat) heartbeatAt = Date.now();
       accept(data);
@@ -352,15 +395,16 @@ export function startPhoneController(root) {
     const card = isScore ? projectedCard(snap) : null;
     const queuedActions = [...waiting.values()].map(entry => entry.command).filter(command => command.target === snap.target);
     const editsPending = queuedActions.some(command => SCORE_ACTIONS.has(command.action) || ['undo', 'save'].includes(command.action));
-    const moving = queuedActions.some(command => ['next', 'open-solo', 'awards'].includes(command.action));
+    const moving = queuedActions.some(command => ['next', 'open-match', 'open-solo', 'awards'].includes(command.action));
     const skills = skillsTeams(snap);
     const key = JSON.stringify([snap.target, snap.stage, card, snap.timer?.status, snap.timer?.phase, snap.title,
-      snap.subtitle, snap.queue, skills, snap.roster?.length, snap.awards, snap.canAdvance, snap.blocked, group, online(), editsPending, moving]);
+      snap.subtitle, snap.queue, skills, snap.roster?.length, snap.awards, snap.canAdvance, snap.blocked, group, online(), editsPending, moving,
+      competitionRevision, showSkillsRanking]);
     if (viewKey !== key) {
       const sameMatch = shownTarget === snap.target;
       const previousScores = sameMatch ? new Map([...root.querySelectorAll('[data-phone-score]')].map(node =>
         [node.dataset.phoneScore, node.textContent])) : new Map();
-      const open = [...root.querySelectorAll('details')].map(node => node.open);
+      const open = new Map([...root.querySelectorAll('details')].map((node, i) => [node.dataset.phonePanel ?? i, node.open]));
       const activeElement = document.activeElement;
       const focusSelector = activeElement?.dataset?.count ? `[data-count="${activeElement.dataset.count}"]` : null;
       const allowed = online() && !snap.blocked ? '' : 'disabled';
@@ -390,7 +434,8 @@ export function startPhoneController(root) {
       } else {
         const item = snap.queue;
         content = `<section class="panel phone-panel"><h1>${escapeHTML(snap.title || 'Scoring desk')}</h1>
-          <p>${item ? `Up next · ${escapeHTML(item.label)} · Field ${escapeHTML(item.field)}` : 'No match queued.'}</p>
+          <p>${item ? `Up next · ${escapeHTML(item.label)} · Field ${escapeHTML(item.field)}${item.time ? ` · ${escapeHTML(item.time)}` : ''}` : 'No match queued.'}</p>
+          ${item?.custom ? '<div>Custom match</div>' : ''}
           ${item ? `<b>${escapeHTML(item.teams)}</b><button class="button primary" type="button" data-phone="next" ${moving ? 'disabled' : allowed}>Start next match</button>` : ''}
           ${skills.length ? `<button class="button" type="button" data-phone="skills" ${moving ? 'disabled' : allowed}>Add skills run</button>` : ''}
           ${snap.roster?.length ? `<button class="button" type="button" data-phone="roster" ${moving ? 'disabled' : allowed}>Team check-in</button>` : ''}
@@ -398,9 +443,13 @@ export function startPhoneController(root) {
       }
       root.innerHTML = `<div class="phone-header"><div class="phone-brand"><img src="./assets/fielddesk.svg" width="25" height="25" alt=""> Controller</div>
         ${badge(online() ? 'Desk online' : 'Reconnecting', online() ? 'complete' : 'pending')}
-        <button class="button small ghost" data-phone="disconnect" type="button">Leave</button></div>${content}`;
+        <button class="button small ghost" data-phone="disconnect" type="button">Leave</button></div>${content}
+        ${competitionPanels(competition, showSkillsRanking, snap.stage === 'queue', moving ? 'disabled' : allowed)}`;
       const details = [...root.querySelectorAll('details')];
-      if (viewKey && open.length) details.forEach((node, i) => { if (open[i] !== undefined) node.open = open[i]; });
+      if (viewKey && open.size) details.forEach((node, i) => {
+        const previous = open.get(node.dataset.phonePanel ?? i);
+        if (previous !== undefined) node.open = previous;
+      });
       if (focusSelector) root.querySelector(focusSelector)?.focus({ preventScroll: true });
       if (!sameMatch || shownGroup !== group) enterView(root.querySelector('.phone-fields, .phone-panel'));
       else for (const node of root.querySelectorAll('[data-phone-score]')) {
@@ -602,8 +651,10 @@ export function startPhoneController(root) {
       return;
     }
     if (phone === 'group') { groups[current.snapshot.game] = item.dataset.group; render(); return; }
+    if (phone === 'ranking-type') { showSkillsRanking = item.dataset.value === 'skills'; render(); return; }
     if (!online()) return;
     if (phone === 'review') review();
+    else if (phone === 'open-match') queue(phone, { value: item.dataset.match });
     else if (phone === 'skills') skillsForm();
     else if (phone === 'roster') showRoster();
     else if (phone === 'team-status') queue(phone, { value: {

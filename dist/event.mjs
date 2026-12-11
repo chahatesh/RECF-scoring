@@ -21,12 +21,13 @@ export function makeTeam(teamNumber, name) {
 export const qualifierMatches = event => event.matches.filter(match => match.stage === 'qual');
 export const minimumTeams = game => game === 'engage' ? 2 : 4;
 export const rosterTeam = (event, id) => event.teams.find(team => team.id === id);
+export const matchReady = (event, match) => match.stage === 'playoff' ? resolvePlayoff(event, match).ready : match.results.length === 0;
 
 export function nextMatch(event, field = 0, skip = '') {
   if (!event) return null;
   return event.matches.find(match => {
     if (match.id === skip || (field && match.field !== field)) return false;
-    return match.stage === 'playoff' ? resolvePlayoff(event, match).ready : match.results.length === 0;
+    return matchReady(event, match);
   }) ?? null;
 }
 

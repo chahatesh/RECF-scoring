@@ -49,5 +49,16 @@ export const segmentation = (values, current, action, names = null) =>
   }).join('')}</div>`;
 export const empty = (glyph, title, detail, actions = '', large = false) =>
   `<section class="panel empty ${large ? 'large' : ''}"><div class="empty-mark">${icon(glyph)}</div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(detail)}</p>${actions ? `<div class="actions">${actions}</div>` : ''}</section>`;
+export function matchCall(match, teams, action = '') {
+  return `<div class="match-call">
+    <div class="match-call-info"><strong>${escapeHTML(match.label)}</strong>
+      <p>Field ${escapeHTML(match.field)}${match.time ? ` at ${escapeHTML(match.time)}` : ''}</p>
+      ${match.custom ? '<p>Custom match</p>' : ''}</div>
+    ${teams.length ? teams.map(({ label, numbers }) => `<div class="match-call-side"><span>${escapeHTML(label)}</span>
+      <b>${numbers.map(number => `<span>${escapeHTML(number)}</span>`).join('')}</b></div>`).join('')
+    : `<b class="match-call-fallback">${escapeHTML(match.teams)}</b>`}
+    ${action}
+  </div>`;
+}
 export const dateText = time => new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(time);
 export const timeText = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;

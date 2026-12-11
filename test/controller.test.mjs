@@ -62,6 +62,13 @@ test('four controllers share a desk while acknowledgements and disconnects stay 
   const host = { code, token };
   assert.equal((await post('read', controller)).status, 404);
   assert.equal((await post('join', controller)).status, 200);
+  const matchId = randomUUID();
+  const redId = randomUUID();
+  const blueId = randomUUID();
+  const competition = { id: randomUUID(), name: 'Spring scrimmage', game: 'engage',
+    teams: { [redId]: { number: '100A', name: '' }, [blueId]: { number: '200B', name: '' } },
+    ranks: [[1, redId, 10]], skills: [],
+    matches: [{ id: matchId, label: 'Custom qualifier', red: [redId], blue: [blueId], field: 1, time: '', custom: true, status: 'scheduled' }] };
   const second = { code, token: randomBytes(32).toString('hex') };
   assert.equal((await post('join', second)).status, 200);
   for (let index = 0; index < 2; index++) {
@@ -101,6 +108,15 @@ test('four controllers share a desk while acknowledgements and disconnects stay 
   assert.equal((await post('command', { ...second, command: anotherStep })).status, 200);
   assert.equal((await post('leave', controller)).status, 200);
   assert.deepEqual((await post('peek', host)).data.commands.map(item => item.id), [anotherStep.id]);
+  assert.equal((await post('host', { ...host, acks: [{ id: anotherStep.id, ok: true }], snapshot: { ...snapshot, stage: 'queue' }, competition })).status, 200);
+  const overview = await post('read', { ...second, heartbeat: false });
+  assert.deepEqual(overview.data.competition, competition);
+  const unchanged = await post('read', { ...second, heartbeat: false, competitionRevision: overview.data.competitionRevision });
+  assert.equal(Object.hasOwn(unchanged.data, 'competition'), false);
+  const select = { target, id: randomUUID(), action: 'open-match', value: matchId };
+  assert.equal((await post('command', { ...second, command: { ...select, value: randomUUID() } })).status, 409);
+  assert.equal((await post('command', { ...second, command: select })).status, 200);
+  assert.equal((await post('peek', host)).data.commands[0].value, matchId);
   assert.equal((await post('close', host)).status, 200);
   assert.equal((await post('read', controller)).status, 404);
   assert.equal((await post('read', second)).status, 404);

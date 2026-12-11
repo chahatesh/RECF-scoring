@@ -1,7 +1,7 @@
 import { GAMES, MODES, TIERS, ZONES, blankCard, cleanCard, evaluate, goalName, number, setCardValue } from './rules.mjs';
 import { CALLS, addEngageTiebreak, beginAchievePlayoffs, beginEngageFinals, createSchedule, editableResult, eventChampion, finalsEligible,
-  makeEvent, makeTeam, matchSlots, minimumTeams, moveQualification, nextMatch, parseRoster, pendingQualifications,
-  qualificationCounts, qualifierMatches, resolvePlayoff, rosterTeam, saveQualification, uid } from './event.mjs';
+  makeEvent, makeTeam, matchReady, matchSlots, minimumTeams, moveQualification, nextMatch, parseRoster, pendingQualifications,
+  qualificationCounts, qualifierMatches, resolvePlayoff, rosterTeam, saveQualification, slotTime, uid } from './event.mjs';
 import { badge, brandButton, button, dateText, escapeHTML, icon } from './ui.mjs';
 import { scoreView, refreshScore } from './score-view.mjs';
 import { eventView, historyEntries, historyView, teamNumbers } from './event-view.mjs';
@@ -11,7 +11,7 @@ import { bindTimeline, recordTimedScore, timelineView, validTimeline } from './s
 import { controllerButton, hostController, pairingPanel, startPhoneController } from './controller.mjs';
 import { showFieldDisplay } from './field-display.mjs';
 import { displayPublisher } from './display-sharing.mjs';
-import { participantPublisher } from './participant-sharing.mjs';
+import { participantPublisher, participantRankings } from './participant-sharing.mjs';
 import { enterView } from './motion.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -113,6 +113,7 @@ function render({ moveFocus = false, preserve = false } = {}) {
   }
   phoneHost.wake();
   participantShare.refresh();
+  if (phoneHost.room) phoneHost.setCompetition(phoneCompetition());
 }
 
 function go(view, clear = true) {
@@ -184,6 +185,17 @@ function resultTimeline() {
   return validTimeline(prior, gameKey(), modeKey()) ? prior : undefined;
 }
 
+function phoneCompetition() {
+  const event = page === 'event' ? activeEvent() : byId(state.events, context?.eventId);
+  if (!event) return null;
+  const matches = event.matches.filter(match => (!deskField || match.field === deskField) && matchReady(event, match)
+    && !(context?.kind === 'match' && context.id === match.id));
+  return { id: event.id, name: event.name, ...participantRankings(event), matches: matches.map(match => ({
+    id: match.id, label: match.label, field: match.field, time: slotTime(event, match), ...matchSlots(event, match),
+    custom: Boolean(match.custom), status: 'scheduled',
+  })) };
+}
+
 function controlSnapshot() {
   const blocked = modal.open && !modal.querySelector('[data-pair-status], [data-display-share], [data-participants-share]');
   if (page !== 'score') {
@@ -197,7 +209,8 @@ function controlSnapshot() {
         id: team.id, number: team.number, checked: team.checked, inspected: team.inspected, attempts,
       })) : undefined,
       awards: eventChampion(event) ? awardsEvent === event.id : undefined,
-      queue: pending ? { label: pending.label, field: pending.field, teams: `${red}${event.game === 'engage' ? ' + ' : ' vs '}${blue}` } : null };
+      queue: pending ? { label: pending.label, field: pending.field, time: slotTime(event, pending), custom: Boolean(pending.custom),
+        teams: `${red}${event.game === 'engage' ? ' + ' : ' vs '}${blue}` } : null };
   }
   const game = gameKey();
   const mode = modeKey();
@@ -221,13 +234,13 @@ function runPhoneAction(command) {
   const current = controlSnapshot();
   if (command.target !== current.target) throw new Error('The desk moved to another match. Check the current scorecard.');
   if (current.blocked) throw new Error('Finish the open dialog at the scoring desk.');
-  if (command.action === 'next' && current.stage === 'queue') {
+  if (['next', 'open-match'].includes(command.action) && current.stage === 'queue') {
     const event = activeEvent();
-    const match = nextMatch(event, deskField);
-    if (!match) throw new Error('There are no matches ready to score.');
+    const match = command.action === 'next' ? nextMatch(event, deskField) : byId(event.matches, command.value);
+    if (!match || (deskField && match.field !== deskField) || !matchReady(event, match)) throw new Error('That match is no longer ready to score.');
     openMatch(event, match);
     if (context?.id !== match.id) throw new Error('This match cannot be started.');
-    controlClock();
+    if (command.action === 'next') controlClock();
     return;
   }
   if (command.action === 'open-solo' && current.stage === 'queue') {
@@ -758,7 +771,9 @@ async function connectPhone() {
   clock.setSound(state.sound);
   if (trigger) trigger.disabled = true;
   try {
+    phoneHost.setCompetition(phoneCompetition());
     const room = await phoneHost.connect();
+    phoneHost.setCompetition(phoneCompetition());
     dialog('Connect phones', pairingPanel(room, phoneHost.status), null, '',
       `<span class="modal-extra">${button('End all pairing', 'end-pairing', '', 'danger ghost')}</span>`);
   } catch (error) {

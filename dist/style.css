@@ -583,6 +583,15 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
 .phone-roster { display: grid; gap: 6px; }
 .phone-team { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 5px; }
 .phone-team .button { min-height: 40px; }
+.phone-competition { margin-top: 9px; padding: 0 12px 8px; }
+.phone-competition summary { min-height: 40px; padding-block: 8px; cursor: pointer; font-weight: 750; }
+.phone-competition .segmented { margin-bottom: 6px; }
+.phone-match-list { display: grid; gap: 6px; max-height: 50vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.phone-match-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; padding: 8px; border-radius: 5px; background: var(--wash); }
+.phone-match-list strong { overflow-wrap: anywhere; }
+.phone-match-list .badge { margin-inline-start: 6px; }
+.phone-match-list p { color: var(--muted); font-size: .8125rem; }
+.phone-match-list .button { min-height: 40px; }
 .info-body .open-scorekeeper { margin-left: auto; }
 .info-page { max-width: 1060px; }
 .info-heading { padding: clamp(13px, 2vw, 25px) 0; margin-bottom: 9px; }

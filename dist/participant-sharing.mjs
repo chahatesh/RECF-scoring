@@ -5,9 +5,17 @@ import { timelineCheckpoints } from './score-timeline.mjs';
 const STORAGE_KEY = 'fielddesk-participant-links-v1';
 const HEARTBEAT = 5000;
 
+export function participantRankings(event) {
+  const { game } = event;
+  const teams = Object.fromEntries(event.teams.map(team => [team.id, { number: team.number, name: team.name }]));
+  const ranks = standings(event).filter(row => row.played).map((row, index) =>
+    [index + 1, row.team.id, game === 'engage' ? row.avgScore : row.avgRP]);
+  const skills = soloStandings(event).filter(row => row.attempts).map(row => [row.place, row.team.id, row.total]);
+  return { game, teams, ranks, skills };
+}
+
 export function participantSchedule(event, activeMatch) {
   const { id, name, game } = event;
-  const teams = Object.fromEntries(event.teams.map(team => [team.id, { number: team.number, name: team.name }]));
   const matches = event.matches.map(match => {
     const playoff = match.stage === 'playoff' ? resolvePlayoff(event, match) : null;
     const { red, blue } = playoff?.slots ?? matchSlots(event, match);
@@ -23,10 +31,7 @@ export function participantSchedule(event, activeMatch) {
       ...(timeline && { timeline }) } : undefined;
     return { label: match.label, field: match.field, time: slotTime(event, match), red, blue, status, ...(result && { result }) };
   });
-  const ranks = standings(event).filter(row => row.played).map((row, index) =>
-    [index + 1, row.team.id, game === 'engage' ? row.avgScore : row.avgRP]);
-  const skills = soloStandings(event).filter(row => row.attempts).map(row => [row.place, row.team.id, row.total]);
-  return { id, name, game, teams, matches, ranks, skills };
+  return { id, name, ...participantRankings(event), matches };
 }
 
 export function participantPublisher(findEvent, findActiveMatch) {

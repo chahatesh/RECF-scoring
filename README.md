@@ -22,6 +22,23 @@ $env:FIELDDESK_DEV = '1'
 npm start
 ```
 
+## Firebase cloud events and admin visits
+
+Open **Competition → Cloud events** to create an account or sign in. Save the current event to open it on another device. The cloud copy includes the roster, schedule, scores, and score history. Two devices editing the same copy are asked to open the latest version before uploading again. The **Staff events** list is shared by verified accounts with the FieldDesk admin role.
+
+Click the FieldDesk logo three times in quick succession, then sign in with your admin account email and password to see daily and seven-day visits. Google sign-in works for cloud events. Admin statistics require a fresh password sign-in.
+
+### Connect the Firebase project
+
+1. Sign in with `npx -y firebase-tools@latest login`. Use the existing `recf-feld-desk` project. List its web apps with `npx -y firebase-tools@latest apps:list WEB --project recf-feld-desk` and register **FieldDesk** with `npx -y firebase-tools@latest apps:create WEB FieldDesk --project recf-feld-desk` if needed.
+2. Run `npx -y firebase-tools@latest apps:sdkconfig WEB <app-id> --project recf-feld-desk`. Set `FIELDDESK_FIREBASE_API_KEY` and `FIELDDESK_FIREBASE_APP_ID` on the web server from the returned public web configuration.
+3. In Firebase Authentication, enable **Email/Password** and **Google**. Add the hostname hosting FieldDesk to **Authorized domains**. Set the password policy to require at least 12 characters and use a password reset link to set a private admin password.
+4. Make sure the project's default Firestore database exists. Review any existing production rules before deploying `firestore.rules` with `npx -y firebase-tools@latest deploy --only firestore:rules --project recf-feld-desk`.
+5. Have each intended admin create a Firebase account and verify the email. From an environment with Firebase Auth admin access, run `node scripts/firebase-admin.mjs grant <account-email>` for the verified accounts you want to authorize. The script uses Application Default Credentials or `FIELDDESK_FIREBASE_CREDENTIALS` from a private environment variable.
+6. To count visits, set `FIELDDESK_FIREBASE_METRICS=1` and give the server a Firebase service identity that can write Firestore data. Use Application Default Credentials where available. On hosting that requires a service account key, add its JSON as the private `FIELDDESK_FIREBASE_CREDENTIALS` secret. Keep it out of Git and separate from the admin provisioning credentials.
+
+For local Firebase testing, start `npx -y firebase-tools@latest emulators:start --only auth,firestore --project demo-fielddesk` with Java 25 or newer. In the app server environment, set `FIELDDESK_DEV=1`, `FIELDDESK_FIREBASE_EMULATORS=1`, `FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099`, and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8180`. Set `FIELDDESK_FIREBASE_METRICS=1` to test visit counting in the emulator. Use test accounts there.
+
 ## Contribute
 
 Follow the [contribution guide](CONTRIBUTING.md) to fork the repo, check your changes, and open a pull request against `main`.

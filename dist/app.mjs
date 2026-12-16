@@ -12,6 +12,7 @@ import { controllerButton, hostController, pairingPanel, startPhoneController } 
 import { showFieldDisplay } from './field-display.mjs';
 import { displayPublisher } from './display-sharing.mjs';
 import { participantPublisher, participantRankings } from './participant-sharing.mjs';
+import { cloudFeatures } from './cloud.mjs';
 
 const $ = selector => document.querySelector(selector);
 const root = $('#main-content');
@@ -1057,6 +1058,24 @@ const handlers = {
 };
 
 function startApp() {
+  const cloud = cloudFeatures({ getEvent: activeEvent, notify, restoreEvent(event) {
+    if (context || ['countdown', 'running', 'paused', 'break'].includes(clock.status)) {
+      throw new Error('Finish scoring before opening a cloud event.');
+    }
+    const local = byId(state.events, event.id);
+    if (local && JSON.stringify(local) !== JSON.stringify(event)) {
+      if (!window.confirm('Replace the copy of this event on this device with the cloud version?')) return false;
+      for (const key of Object.keys(state.drafts)) if (key.includes(`:${event.id}:`)) delete state.drafts[key];
+    }
+    if (local) state.events[state.events.indexOf(local)] = event;
+    else state.events.push(event);
+    state.active = event.id;
+    deskField = 0;
+    eventTab = 'desk';
+    persist('Cloud event opened');
+    go('event');
+    return true;
+  } });
   const prompt = $('#github-star');
   const starPromptKey = 'fielddesk-github-star-dismissed';
   function hideStarPrompt() {
@@ -1074,8 +1093,19 @@ function startApp() {
     if (clock.status === 'countdown') controlClock();
   });
   modal.addEventListener('close', () => phoneHost.wake());
+  let brandClicks = 0;
+  let brandTimer;
   document.addEventListener('click', event => {
     const target = event.target.closest('[data-action]');
+    clearTimeout(brandTimer);
+    if (target?.dataset.action === 'brand' && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      if (++brandClicks === 3) { brandClicks = 0; void cloud.open(true); }
+      else brandTimer = setTimeout(() => { brandClicks = 0; handlers.page({ value: 'score' }); }, 500);
+      return;
+    }
+    brandClicks = 0;
+    if (target?.dataset.action === 'cloud-events') { void cloud.open(); return; }
     if (target && handlers[target.dataset.action]) {
       event.preventDefault();
       handlers[target.dataset.action](target.dataset);

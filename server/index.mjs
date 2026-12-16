@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { remoteAPI } from './remote.mjs';
+import { firebaseBackend } from './firebase.mjs';
 
 const mime = {
   '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -19,10 +20,12 @@ export function siteServer(options = {}) {
   const env = options.env ?? process.env;
   const directory = options.directory ?? env.FIELDDESK_PUBLIC ?? fileURLToPath(new URL('../dist/', import.meta.url));
   const api = remoteAPI(env, options.store);
+  const firebase = firebaseBackend(env);
   return createServer(async (req, res) => {
     try {
       const path = new URL(req.url, 'http://fielddesk.local').pathname;
       if (path.startsWith('/api/remote/')) return void await api(req, res, path);
+      if (path.startsWith('/api/firebase/')) return void await firebase.handle(req, res, path);
       const requested = documents.get(path.replace(/(.+)\/$/, '$1')) ?? path;
       if (!['GET', 'HEAD'].includes(req.method) || !staticFile.test(requested)) {
         res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Page not found');
@@ -34,7 +37,7 @@ export function siteServer(options = {}) {
         'Content-Length': data.length,
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'Cache-Control': requested.startsWith('/assets/') ? 'public, max-age=3600' : 'no-cache',
-        'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        'Content-Security-Policy': firebase.policy,
       });
       res.end(req.method === 'HEAD' ? undefined : data);
     } catch (error) {

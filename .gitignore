@@ -1,3 +1,8 @@
 node_modules/
 .playwright-cli/
 *.webc
+.env
+.env.*
+firebase-debug.log*
+firestore-debug.log*
+*-firebase-adminsdk-*.json

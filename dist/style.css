@@ -312,6 +312,17 @@ tbody tr:last-child > * { border-bottom: 0; }
 .schedule-actions { display: flex; justify-content: flex-end; gap: 4px; }
 .device-choices { display: grid; gap: 12px; list-style: none; padding: 0; margin: 0; }
 .device-choices li { display: grid; gap: 5px; justify-items: start; }
+.cloud-form { display: grid; gap: 12px; justify-items: start; }
+.cloud-form .field { width: 100%; }
+.cloud-form > .primary { white-space: normal; }
+.cloud-account { margin-bottom: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.cloud-entries { display: grid; gap: 8px; width: 100%; padding: 0; margin: 0; list-style: none; }
+.cloud-entries li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.cloud-entries li span { overflow-wrap: anywhere; }
+.visit-totals { display: flex; flex-wrap: wrap; gap: 16px 40px; margin: 0 0 16px; }
+.visit-totals dt { color: var(--muted); font-size: .875rem; }
+.visit-totals dd { margin: 0; font: 700 2.5rem/1.08 var(--display); font-variant-numeric: tabular-nums; }
+.visit-table :is(th, td):last-child { text-align: right; font-variant-numeric: tabular-nums; }
 .event-heading { margin-bottom: 20px; padding: 8px 0; }
 .event-heading h1 { font: 700 clamp(2rem, 4.5vw, 3.625rem)/.98 var(--display); overflow-wrap: anywhere; }
 .event-start { max-width: 56rem; padding: clamp(24px, 5vw, 64px); border-radius: 8px; background: var(--white); }

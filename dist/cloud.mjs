@@ -1,4 +1,4 @@
-import { readBackup } from './storage.mjs';
+import { download, readBackup } from './storage.mjs';
 import { escapeHTML } from './ui.mjs';
 
 const firebaseCDN = 'https://www.gstatic.com/firebasejs/13.5.1';
@@ -310,20 +310,52 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
 
   async function statistics(id) {
     const { db, visits, metrics } = sdk;
-    if (!metrics) { show('Admin panel', '<p>Visit tracking is disabled on this deployment.</p>'); return; }
     const now = Date.now();
-    const days = await Promise.all(Array.from({ length: 7 }, async (_, index) => {
+    const dates = Array.from({ length: 30 }, (_, index) => {
       const date = new Date(now - index * 86_400_000);
-      const ref = db.doc(visits, 'fielddeskVisits', date.toISOString().slice(0, 10));
-      const day = await db.getDocFromServer(ref);
-      return { label: date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }), visits: day.get('visits') ?? 0 };
-    }));
+      return { key: date.toISOString().slice(0, 10),
+        label: date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }) };
+    });
+    const [visitResult, remoteResult] = await Promise.allSettled([
+      metrics ? Promise.all(dates.map(async day => {
+        const snapshot = await db.getDocFromServer(db.doc(visits, 'fielddeskVisits', day.key));
+        const count = snapshot.get('visits');
+        return { ...day, visits: Number.isSafeInteger(count) && count >= 0 ? count : 0 };
+      })) : Promise.resolve(null),
+      fetch('/api/remote/ready', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+        .then(async response => response.ok && (await response.json()).ready === true),
+    ]);
     if (!current(id)) return;
-    const total = days.reduce((sum, day) => sum + day.visits, 0);
-    show('Admin panel', `<dl class="visit-totals"><div><dt>Today (UTC)</dt><dd>${days[0].visits.toLocaleString()}</dd></div>
-      <div><dt>Last 7 days</dt><dd>${total.toLocaleString()}</dd></div></dl>
-      <table class="data-table visit-table"><thead><tr><th scope="col">Date (UTC)</th><th scope="col">Visits</th></tr></thead>
-      <tbody>${days.map(day => `<tr><th scope="row">${escapeHTML(day.label)}</th><td>${day.visits.toLocaleString()}</td></tr>`).join('')}</tbody></table>`);
+    const days = visitResult.status === 'fulfilled' ? visitResult.value : null;
+    const total = entries => entries.reduce((sum, day) => sum + day.visits, 0);
+    const week = days?.slice(0, 7) ?? [];
+    const maximum = Math.max(1, ...week.map(day => day.visits));
+    const remoteReady = remoteResult.status === 'fulfilled' && remoteResult.value;
+    const traffic = days ? `<dl class="visit-totals">
+        <div><dt>Today (UTC)</dt><dd>${days[0].visits.toLocaleString()}</dd></div>
+        <div><dt>Last 7 days</dt><dd>${total(week).toLocaleString()}</dd></div>
+        <div><dt>Last 30 days</dt><dd>${total(days).toLocaleString()}</dd></div>
+      </dl>
+      <p class="admin-note">Visits are counted per browser session, with repeat visits within 30 minutes grouped together. Dates use UTC.</p>
+      <h3>Visits this week</h3>
+      <ul class="visit-chart">${[...week].reverse().map(day => `<li><span>${escapeHTML(day.label)}</span><meter min="0" max="${maximum}" value="${day.visits}" aria-label="${escapeHTML(day.label)}: ${day.visits} visits"></meter><strong>${day.visits.toLocaleString()}</strong></li>`).join('')}</ul>
+      <details class="admin-history"><summary>View the last 30 days</summary>
+        <table class="data-table visit-table"><thead><tr><th scope="col">Date (UTC)</th><th scope="col">Visits</th></tr></thead>
+        <tbody>${days.map(day => `<tr><th scope="row">${escapeHTML(day.key)}</th><td>${day.visits.toLocaleString()}</td></tr>`).join('')}</tbody></table></details>`
+      : `<p class="admin-note">${metrics ? 'Visit data could not be loaded. Refresh or sign in again.' : 'Visit tracking is disabled on this deployment.'}</p>`;
+    const body = show('Admin panel', `<div class="admin-status"><h3>Service status</h3><ul>
+      <li><span>Phone pairing and shared screens</span><strong>${remoteReady ? 'Available' : 'Unavailable'}</strong></li>
+      <li><span>Visit data</span><strong>${days ? 'Available' : metrics ? 'Unavailable' : 'Disabled'}</strong></li>
+      </ul></div><h3>Visits</h3>${traffic}
+      <form class="actions"><button class="button" name="action" value="refresh">Refresh</button>
+      ${days ? '<button class="button ghost" name="action" value="export">Download visit data</button>' : ''}</form>`);
+    onSubmit(body, async data => {
+      if (data.get('action') === 'refresh') { await statistics(id); return; }
+      if (data.get('action') === 'export' && days) {
+        download('fielddesk-visits.csv', 'text/csv;charset=utf-8',
+          'Date (UTC),Visits\r\n' + days.map(day => `${day.key},${day.visits}`).join('\r\n'));
+      }
+    });
   }
 
   async function open(admin = false) {

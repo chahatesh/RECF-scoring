@@ -219,6 +219,18 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, removeEvent, 
     });
   }
 
+  async function allPages(collection, ...constraints) {
+    const { db } = sdk;
+    const docs = [];
+    let last;
+    do {
+      const snapshot = await db.getDocsFromServer(db.query(collection, ...constraints, db.limit(100), ...(last ? [db.startAfter(last)] : [])));
+      docs.push(...snapshot.docs);
+      last = snapshot.docs.length === 100 ? snapshot.docs.at(-1) : undefined;
+    } while (last);
+    return { docs, size: docs.length };
+  }
+
   async function workspace(id, shared = false) {
     const { account, auth, db, events } = sdk;
     const user = account.currentUser;
@@ -252,17 +264,17 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, removeEvent, 
     const collaborative = shared === 'collaborative';
     const collection = collaborative ? db.collection(events, 'fielddeskCollaborations') : shared && canShare ? db.collection(events, 'fielddeskSharedEvents') : db.collection(events, 'fielddeskUsers', user.uid, 'events');
     const snapshot = collaborative
-      ? await db.getDocsFromServer(db.query(collection, db.where('members', 'array-contains', user.email), db.limit(100)))
-      : await db.getDocsFromServer(db.query(collection, db.orderBy('updatedAt', 'desc'), db.limit(100)));
+      ? await allPages(collection, db.where('members', 'array-contains', user.email))
+      : await allPages(collection, db.orderBy('updatedAt', 'desc'));
     if (!current(id)) return;
-    const shares = !shared ? await db.getDocsFromServer(db.query(db.collection(events, 'fielddeskCollaborations'), db.where('members', 'array-contains', user.email), db.limit(100))) : null;
+    const shares = !shared ? await allPages(db.collection(events, 'fielddeskCollaborations'), db.where('members', 'array-contains', user.email)) : null;
     const ownedSharedIds = new Set((shares?.docs ?? []).filter(entry => entry.get('owner') === user.uid).map(entry => entry.id));
     const event = getEvent();
     const sharedEntries = collaborative ? snapshot.docs : shares?.docs ?? [];
     const currentShared = event ? sharedEntries.find(entry => entry.id === event.id && entry.get('owner') === user.uid) : null;
     const collaborators = currentShared ? currentShared.get('members').filter(email => email !== user.email) : [];
     const inviteCollection = db.collection(events, 'fielddeskInvitations');
-    const ownedInvites = await db.getDocsFromServer(db.query(inviteCollection, db.where('owner', '==', user.uid), db.limit(100)));
+    const ownedInvites = await allPages(inviteCollection, db.where('owner', '==', user.uid));
     const invite = event ? ownedInvites.docs.find(entry => entry.get('eventId') === event.id) : null;
     const requests = invite ? await db.getDocsFromServer(db.query(db.collection(invite.ref, 'requests'), db.limit(100))) : null;
     if (!current(id)) return;

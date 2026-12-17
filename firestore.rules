@@ -31,16 +31,42 @@ service cloud.firestore {
     match /fielddeskUsers/{uid}/events/{eventId} {
       function owner() { return verified() && request.auth.uid == uid; }
       allow get: if owner();
-      allow list: if owner() && request.query.limit <= 20;
+      allow list: if owner() && request.query.limit <= 100;
       allow create: if owner() && validEvent(eventId) && request.resource.data.revision == 1;
       allow update: if owner() && validEvent(eventId) && request.resource.data.revision == resource.data.revision + 1;
     }
 
     match /fielddeskSharedEvents/{eventId} {
       allow get: if admin();
-      allow list: if admin() && request.query.limit <= 20;
+      allow list: if admin() && request.query.limit <= 100;
       allow create: if admin() && validEvent(eventId) && request.resource.data.revision == 1;
       allow update: if admin() && validEvent(eventId) && request.resource.data.revision == resource.data.revision + 1;
+    }
+
+    // Collaboration documents: owner and one invited verified email, a bounded backup and revision.
+    match /fielddeskCollaborations/{eventId} {
+      function member() { return verified() && request.auth.token.email in resource.data.members; }
+      function validCollaboration() {
+        let next = request.resource.data;
+        return eventId.matches('^[0-9a-fA-F-]{36}$')
+          && next.keys().hasAll(['name', 'payload', 'revision', 'updatedAt', 'owner', 'members'])
+          && next.keys().hasOnly(['name', 'payload', 'revision', 'updatedAt', 'owner', 'members'])
+          && next.name is string && next.name.size() > 0 && next.name.size() <= 100
+          && next.payload is bytes && next.payload.size() > 0 && next.payload.size() <= 750000
+          && next.revision is int && next.revision >= 1 && next.revision <= 2147483647
+          && next.updatedAt == request.time && next.owner is string && next.owner.size() <= 128
+          && next.members is list && next.members.size() == 2
+          && next.members[0] is string && next.members[0].size() > 3 && next.members[0].size() <= 254
+          && next.members[1] is string && next.members[1].size() > 3 && next.members[1].size() <= 254;
+      }
+      allow get: if member();
+      allow list: if member() && request.query.limit <= 100;
+      allow create: if verified() && validCollaboration() && request.resource.data.owner == request.auth.uid
+        && request.resource.data.members[0] == request.auth.token.email && request.resource.data.revision == 1;
+      allow update: if member() && validCollaboration() && request.resource.data.owner == resource.data.owner
+        && request.resource.data.members[0] == resource.data.members[0]
+        && (request.auth.uid == resource.data.owner || request.resource.data.members == resource.data.members)
+        && request.resource.data.revision == resource.data.revision + 1;
     }
 
     match /fielddeskVisits/{day} {

@@ -21,6 +21,8 @@ const NAV = { score: 'Scorekeeper', event: 'Competition', history: 'History' };
 const EVENT_TABS = ['desk', 'schedule', 'teams', 'standings', 'solo', 'playoffs'];
 
 let state = loadState();
+let cloud;
+let openingCloud = false;
 let storageReady = true;
 let page = Object.keys(NAV).find(view => `#${view}` === location.hash) || 'score';
 let eventTab = 'desk';
@@ -72,6 +74,7 @@ function statusBar() {
 function persist(message) {
   const before = storageReady;
   storageReady = saveState(state);
+  if (!openingCloud) cloud?.changed(activeEvent());
   if (before !== storageReady) $('#topbar').innerHTML = statusBar();
   if (message || before !== storageReady) notify(storageReady ? (message || 'Storage is available again') : 'Browser storage is full or unavailable. Export your event to keep a copy.');
 }
@@ -1058,7 +1061,7 @@ const handlers = {
 };
 
 function startApp() {
-  const cloud = cloudFeatures({ getEvent: activeEvent, notify, restoreEvent(event) {
+  cloud = cloudFeatures({ getEvent: activeEvent, getEvents: () => state.events, notify, restoreEvent(event) {
     if (context || ['countdown', 'running', 'paused', 'break'].includes(clock.status)) {
       throw new Error('Finish scoring before opening a cloud event.');
     }
@@ -1072,7 +1075,8 @@ function startApp() {
     state.active = event.id;
     deskField = 0;
     eventTab = 'desk';
-    persist('Cloud event opened');
+    openingCloud = true;
+    try { persist('Cloud event opened'); } finally { openingCloud = false; }
     go('event');
     return true;
   } });
@@ -1162,6 +1166,7 @@ function startApp() {
     }
   });
   storageReady = saveState(state);
+  if (!openingCloud) cloud?.changed(activeEvent());
   clock.reset(gameKey(), modeKey(), false);
   render();
 }

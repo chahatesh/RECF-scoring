@@ -29,7 +29,7 @@ async function connectFirebase(settings) {
     for (const instance of [account, administrator]) auth.connectAuthEmulator(instance, 'http://127.0.0.1:9099');
     for (const instance of [events, visits]) db.connectFirestoreEmulator(instance, '127.0.0.1', 8180);
   }
-  await auth.setPersistence(account, auth.browserSessionPersistence);
+  await auth.setPersistence(account, auth.browserLocalPersistence);
   await account.authStateReady();
   return { account, administrator, auth, db, events, visits, metrics: settings.metrics };
 }
@@ -56,13 +56,75 @@ function revisionMap() {
   catch { return {}; }
 }
 
-export function cloudFeatures({ getEvent, restoreEvent, notify }) {
+export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
   const dialog = document.querySelector('#cloud-modal');
   const revisions = revisionMap();
   let settings;
   let connection;
   let sdk;
   let view = 0;
+  let initializedAccount;
+  let queue = Promise.resolve();
+  const timers = new Map();
+  const blocked = new Set();
+  const lastContent = new Map();
+  const bindingsKey = 'fielddesk-cloud-bindings-v1';
+  function bindings() { try { return JSON.parse(localStorage.getItem(bindingsKey)) || {}; } catch { return {}; } }
+  function boundPath(user, eventId) { return bindings()[`${user.uid}:${eventId}`]; }
+  function bind(user, eventId, path) {
+    const saved = bindings(); saved[`${user.uid}:${eventId}`] = path;
+    try { localStorage.setItem(bindingsKey, JSON.stringify(saved)); } catch { /* This session can still save manually. */ }
+  }
+  async function saveCopy(event, path, automatic = false) {
+    const { account, db, events } = sdk;
+    const user = account.currentUser;
+    if (!user?.emailVerified) return;
+    const bytes = new TextEncoder().encode(eventPayload(event));
+    if (bytes.byteLength > maxBytes) throw new Error('This event is too large for cloud storage. Export an event backup to save this copy.');
+    const ref = db.doc(events, path);
+    const revision = await db.runTransaction(events, async transaction => {
+      const previous = await transaction.get(ref);
+      const latest = previous.exists() ? previous.get('revision') : 0;
+      if (latest !== (revisions[ref.path] ?? 0)) throw new Error('A newer cloud copy exists. Export your local changes before opening that copy.');
+      const existing = previous.exists() ? previous.data() : {};
+      transaction.set(ref, { ...existing, name: event.name, payload: db.Bytes.fromUint8Array(bytes), revision: latest + 1, updatedAt: db.serverTimestamp() });
+      return latest + 1;
+    });
+    remember(ref.path, revision);
+    lastContent.set(ref.path, eventPayload(event));
+    if (!automatic || !boundPath(user, event.id) || boundPath(user, event.id) === ref.path) bind(user, event.id, ref.path);
+    blocked.delete(ref.path);
+    if (!blocked.size) document.querySelector('#cloud-sync-warning')?.remove();
+    if (!automatic) notify('Event saved to the cloud');
+  }
+  function syncWarning(message) {
+    let banner = document.querySelector('#cloud-sync-warning');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'cloud-sync-warning';
+      banner.setAttribute('role', 'alert');
+      banner.className = 'cloud-sync-warning';
+      document.body.append(banner);
+    }
+    banner.textContent = message;
+  }
+  function changed(event) {
+    if (!event || !sdk?.account.currentUser?.emailVerified) return;
+    const snapshot = JSON.parse(JSON.stringify(event));
+    const user = sdk.account.currentUser;
+    const path = boundPath(user, event.id) || `fielddeskUsers/${user.uid}/events/${event.id}`;
+    if (blocked.has(path) || lastContent.get(path) === eventPayload(snapshot)) return;
+    clearTimeout(timers.get(path));
+    timers.set(path, setTimeout(() => {
+      timers.delete(path);
+      queue = queue.then(async () => {
+        if (sdk.account.currentUser?.uid !== user.uid) return;
+        try { await saveCopy(snapshot, path, true); }
+        catch (error) { blocked.add(path); syncWarning(`Cloud save paused for ${snapshot.name}. ${errorMessage(error)} Open Cloud events to resolve this. Your changes are still on this device.`); }
+      });
+    }, 800));
+  }
+
 
   function config() { return settings ??= firebaseSettings().catch(error => { settings = undefined; throw error; }); }
 
@@ -163,43 +225,77 @@ export function cloudFeatures({ getEvent, restoreEvent, notify }) {
       });
       return;
     }
+    if (initializedAccount !== user.uid) {
+      initializedAccount = user.uid;
+      let previousAccount;
+      try { previousAccount = localStorage.getItem('fielddesk-cloud-local-owner'); } catch { /* Storage may be unavailable. */ }
+      if (!previousAccount || previousAccount === user.uid) {
+        try { localStorage.setItem('fielddesk-cloud-local-owner', user.uid); } catch { /* Saving still works for this session. */ }
+        getEvents().forEach(changed);
+      }
+    }
     const { claims } = await user.getIdTokenResult();
     if (!current(id)) return;
     const canShare = hasAdminRole(claims);
-    const collection = shared && canShare ? db.collection(events, 'fielddeskSharedEvents') : db.collection(events, 'fielddeskUsers', user.uid, 'events');
-    const snapshot = await db.getDocsFromServer(db.query(collection, db.orderBy('updatedAt', 'desc'), db.limit(20)));
+    const collaborative = shared === 'collaborative';
+    const collection = collaborative ? db.collection(events, 'fielddeskCollaborations') : shared && canShare ? db.collection(events, 'fielddeskSharedEvents') : db.collection(events, 'fielddeskUsers', user.uid, 'events');
+    const snapshot = collaborative
+      ? await db.getDocsFromServer(db.query(collection, db.where('members', 'array-contains', user.email), db.limit(100)))
+      : await db.getDocsFromServer(db.query(collection, db.orderBy('updatedAt', 'desc'), db.limit(100)));
     if (!current(id)) return;
     const event = getEvent();
     const rows = snapshot.docs.map(entry => `<li><span>${escapeHTML(entry.get('name'))}</span>
       <button class="button" name="action" value="${escapeHTML(entry.id)}">Open</button></li>`).join('');
     const body = show('Cloud events', `<p class="cloud-account">${escapeHTML(user.email)}</p>
       <form class="cloud-form">
-        ${canShare ? `<div class="actions"><button class="button ${shared ? '' : 'tinted'}" name="action" value="private" aria-pressed="${!shared}">My events</button>
-          <button class="button ${shared ? 'tinted' : ''}" name="action" value="shared" aria-pressed="${shared}">Staff events</button></div>` : ''}
-        <p>${shared ? 'Events in this list are shared with FieldDesk admins.' : 'Sign in on another device to open your cloud events.'}</p>
-        ${event ? `<button class="${primary}" name="action" value="save">Save ${escapeHTML(event.name)} to cloud</button>` : ''}
+        ${`<div class="actions"><button class="button ${shared ? '' : 'tinted'}" name="action" value="private" aria-pressed="${!shared}">My events</button>
+          <button class="button ${collaborative ? 'tinted' : ''}" name="action" value="collaborative" aria-pressed="${collaborative}">Shared with me</button>${canShare ? `<button class="button ${shared === true ? 'tinted' : ''}" name="action" value="shared">Staff events</button>` : ''}</div>`}
+        <p>${collaborative ? 'Open a shared competition to work on it. Changes save to the shared copy.' : shared ? 'Events in this list are shared with FieldDesk admins.' : 'Sign in on another device to open your cloud events.'}</p>
+        ${!shared && getEvents().length ? '<button class="button" name="action" value="save-all">Save all competitions on this device</button>' : ''}
+        ${event ? `${!collaborative ? `<button class="${primary}" name="action" value="save">Save ${escapeHTML(event.name)} to cloud</button>` : ''}<label class="field">Share this competition with an account email<input name="collaborator" type="email" placeholder="name@example.com"></label><button class="button" name="action" value="invite" formnovalidate>Share editing access</button>` : ''}
         ${rows ? `<ul class="cloud-entries">${rows}</ul>` : '<p>No cloud events yet.</p>'}
         <div class="actions"><button class="button ghost" name="action" value="signout">Sign out</button></div>
       </form>`);
     onSubmit(body, async data => {
       const action = data.get('action');
-      if (action === 'signout') { await auth.signOut(account); if (current(id)) sessionForm(false, id); return; }
-      if (action === 'private' || action === 'shared') { await workspace(id, action === 'shared'); return; }
-      if (action === 'save') {
+      if (action === 'signout') { await auth.signOut(account); initializedAccount = undefined; if (current(id)) sessionForm(false, id); return; }
+      if (action === 'private' || action === 'shared' || action === 'collaborative') { await workspace(id, action === 'shared' ? true : action === 'collaborative' ? 'collaborative' : false); return; }
+      if (action === 'save-all') {
+        for (const local of getEvents()) {
+          const path = boundPath(user, local.id) || `fielddeskUsers/${user.uid}/events/${local.id}`;
+          await saveCopy(local, path, true);
+        }
+        try { localStorage.setItem('fielddesk-cloud-local-owner', user.uid); } catch { /* Saving still works for this session. */ }
+        notify('Competitions saved to your account');
+        await workspace(id); return;
+      }
+      if (action === 'invite') {
+        const email = String(data.get('collaborator') || '').trim();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254 || email === user.email) throw new Error('Enter the other person’s account email.');
+        const ref = db.doc(events, 'fielddeskCollaborations', event.id);
         const bytes = new TextEncoder().encode(eventPayload(event));
-        if (bytes.byteLength > maxBytes) throw new Error('This event is too large for cloud storage. Export an event backup to save this copy.');
-        const ref = db.doc(collection, event.id);
-        const revision = await db.runTransaction(events, async transaction => {
-          const previous = await transaction.get(ref);
-          const latest = previous.exists() ? previous.get('revision') : 0;
-          if (latest !== (revisions[ref.path] ?? 0)) {
-            throw new Error('A newer cloud copy exists. Export your local changes before opening that copy.');
-          }
-          transaction.set(ref, { name: event.name, payload: db.Bytes.fromUint8Array(bytes), revision: latest + 1, updatedAt: db.serverTimestamp() });
-          return latest + 1;
-        });
-        remember(ref.path, revision);
-        notify('Event saved to the cloud');
+        if (bytes.byteLength > maxBytes) throw new Error('This event is too large for cloud storage.');
+        let revision = 1;
+        try {
+          await db.setDoc(ref, { name: event.name, payload: db.Bytes.fromUint8Array(bytes), revision, updatedAt: db.serverTimestamp(), owner: user.uid, members: [user.email, email] });
+          lastContent.set(ref.path, eventPayload(event));
+        } catch (error) {
+          if (error.code !== 'permission-denied') throw error;
+          revision = await db.runTransaction(events, async transaction => {
+            const existing = await transaction.get(ref);
+            if (!existing.exists() || existing.get('owner') !== user.uid) throw new Error('Only the owner can change who can edit this competition.');
+            if (existing.get('revision') !== (revisions[ref.path] ?? 0)) throw new Error('A newer cloud copy exists. Export your local changes and open that copy first.');
+            const next = existing.get('revision') + 1;
+            transaction.update(ref, { members: [user.email, email], revision: next, updatedAt: db.serverTimestamp() });
+            return next;
+          });
+        }
+        remember(ref.path, revision); bind(user, event.id, ref.path);
+        notify('Editing access shared. The other person can open Shared with me.');
+        await workspace(id, 'collaborative'); return;
+      }
+      if (action === 'save') {
+        await saveCopy(event, db.doc(collection, event.id).path);
         if (current(id)) await workspace(id, shared);
         return;
       }
@@ -208,7 +304,7 @@ export function cloudFeatures({ getEvent, restoreEvent, notify }) {
       if (!saved.exists()) throw new Error('That cloud event is no longer available.');
       const restored = readBackup(new TextDecoder().decode(saved.get('payload').toUint8Array()));
       if (restored.id !== saved.id) throw new Error('This cloud event has an invalid ID.');
-      if (current(id) && restoreEvent(restored)) { remember(ref.path, saved.get('revision')); dialog.close(); }
+      if (current(id) && restoreEvent(restored)) { remember(ref.path, saved.get('revision')); lastContent.set(ref.path, eventPayload(restored)); bind(user, restored.id, ref.path); blocked.delete(ref.path); if (!blocked.size) document.querySelector('#cloud-sync-warning')?.remove(); dialog.close(); }
     });
   }
 
@@ -254,5 +350,10 @@ export function cloudFeatures({ getEvent, restoreEvent, notify }) {
   void config().then(configured => {
     if (configured.metrics) return fetch('/api/firebase/visit', { method: 'POST', keepalive: true });
   }).catch(() => {});
-  return { open };
+  void config().then(async configured => {
+    if (!configured.config) return;
+    sdk = await (connection ??= connectFirebase(configured).catch(error => { connection = undefined; throw error; }));
+
+  }).catch(() => {});
+  return { open, changed };
 }

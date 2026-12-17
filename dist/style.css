@@ -819,3 +819,5 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
   .button:not(:disabled):active, .nav-item:active, .segmented button:active,
   .counter button:not(:disabled):active { transform: none; }
 }
+
+.cloud-sync-warning { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; z-index: 1000; padding: 1rem; background: #fff4d6; color: #29200b; border-radius: .6rem; box-shadow: 0 3px 16px #0004; }

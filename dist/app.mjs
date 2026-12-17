@@ -67,7 +67,7 @@ function statusBar() {
   return `<div class="topbar-inner">${brandButton()}
     <nav class="nav" aria-label="Main navigation">${Object.entries(NAV).map(([view, label]) =>
       `<a class="nav-item" href="#${view}" data-action="page" data-value="${view}" ${view === page ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
-    <div class="topbar-actions">${page === 'history' ? '' : display}${controllerButton(phoneHost.status)}</div>
+    <div class="topbar-actions"><button class="button account-button" type="button" data-action="cloud-events">${cloud?.signedIn() ? 'Account' : 'Sign in'}</button>${page === 'history' ? '' : display}${controllerButton(phoneHost.status)}</div>
     ${storageReady ? '' : '<p class="storage-error" role="alert">Browser storage unavailable</p>'}</div>`;
 }
 
@@ -412,7 +412,7 @@ function eventForm(event = null) {
        ${field('Fields', `<input name="fields" type="number" min="1" max="4" value="${event?.fields ?? 1}" ${locked ? 'disabled' : ''} required>`)}</div>
        <div class="field-row">${field('First match time (optional)', `<input name="start" type="time" value="${labelAttr(event?.start)}">`)}
        ${field('Minutes between match slots', `<input name="interval" type="number" min="2" max="30" value="${event?.interval ?? (selected === 'engage' ? 3 : 5)}" required>`)}</div>`;
-  const form = dialog(event ? 'Event settings' : 'Create a mini competition', fields, values => {
+  const form = dialog(event ? 'Event settings' : 'Create a mini competition', fields, async values => {
     const name = cleanText(values.get('name'), 100);
     if (!name) throw new Error('Enter an event name.');
     const settings = { rounds: values.get('rounds'), fields: values.get('fields'), start: values.get('start'), interval: values.get('interval') };
@@ -428,6 +428,7 @@ function eventForm(event = null) {
       render();
     } else {
       const created = makeEvent(values.get('game'), name, settings);
+      await cloud.createCompetition(created, state.events.length);
       state.events.push(created);
       state.active = created.id;
       eventTab = 'teams';
@@ -627,7 +628,7 @@ function setupPlayoffs(event) {
   updateRows();
 }
 
-function createDemo() {
+async function createDemo() {
   const game = state.game;
   const existing = state.events.find(event => event.demo && event.game === game);
   const event = existing ?? makeEvent(game, `${GAMES[game].name} sample scrimmage`, { start: '09:00' });
@@ -646,6 +647,7 @@ function createDemo() {
       match.results.push({ card, at: Date.now() - (2 - index) * 60000, calls: {}, note: 'Sample result' });
     });
     event.demo = true;
+    try { await cloud.createCompetition(event, state.events.length); } catch (error) { notify(error.message); return; }
     state.events.push(event);
   }
   state.active = event.id;
@@ -716,6 +718,7 @@ function importEvent() {
     try { event = readBackup(await file.text()); }
     catch { throw new Error('Choose a valid FieldDesk event backup.'); }
     event.id = uid();
+    await cloud.createCompetition(event, state.events.length);
     state.events.push(event);
     state.active = event.id;
     eventTab = 'schedule';
@@ -1061,7 +1064,15 @@ const handlers = {
 };
 
 function startApp() {
-  cloud = cloudFeatures({ getEvent: activeEvent, getEvents: () => state.events, notify, restoreEvent(event) {
+  cloud = cloudFeatures({ getEvent: activeEvent, getEvents: () => state.events, notify, canRemoveEvent(id) {
+    if (context?.eventId === id) throw new Error('Finish scoring this competition before deleting it.');
+  }, removeEvent(id) {
+    state.events = state.events.filter(event => event.id !== id);
+    if (state.active === id) state.active = state.events.at(-1)?.id ?? null;
+    for (const key of Object.keys(state.drafts)) if (key.includes(`:${id}:`)) delete state.drafts[key];
+    openingCloud = true; try { persist(); } finally { openingCloud = false; }
+    render();
+  }, accountChanged: () => { $('#topbar').innerHTML = statusBar(); }, restoreEvent(event) {
     if (context || ['countdown', 'running', 'paused', 'break'].includes(clock.status)) {
       throw new Error('Finish scoring before opening a cloud event.');
     }

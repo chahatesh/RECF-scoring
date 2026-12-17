@@ -56,7 +56,7 @@ function revisionMap() {
   catch { return {}; }
 }
 
-export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
+export function cloudFeatures({ getEvent, getEvents, restoreEvent, removeEvent, canRemoveEvent, notify, accountChanged = () => {} }) {
   const dialog = document.querySelector('#cloud-modal');
   const revisions = revisionMap();
   let settings;
@@ -82,10 +82,21 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
     const bytes = new TextEncoder().encode(eventPayload(event));
     if (bytes.byteLength > maxBytes) throw new Error('This event is too large for cloud storage. Export an event backup to save this copy.');
     const ref = db.doc(events, path);
+    const ownCollection = `fielddeskUsers/${user.uid}/events`;
+    const isPrivate = ref.parent.path === ownCollection;
+    const unlimited = hasAdminRole((await user.getIdTokenResult()).claims);
+    const quotaRef = db.doc(events, 'fielddeskQuotas', user.uid);
     const revision = await db.runTransaction(events, async transaction => {
       const previous = await transaction.get(ref);
       const latest = previous.exists() ? previous.get('revision') : 0;
       if (latest !== (revisions[ref.path] ?? 0)) throw new Error('A newer cloud copy exists. Export your local changes before opening that copy.');
+      let quota;
+      if (isPrivate && !previous.exists() && !unlimited) {
+        quota = await transaction.get(quotaRef);
+        const ids = quota.exists() ? quota.get('eventIds') : [];
+        if (ids.length >= 3) throw new Error('Your free account can have up to three competitions. Delete one from My events before creating another.');
+        transaction.set(quotaRef, { eventIds: [...ids, event.id], changedId: event.id, updatedAt: db.serverTimestamp() });
+      }
       const existing = previous.exists() ? previous.data() : {};
       transaction.set(ref, { ...existing, name: event.name, payload: db.Bytes.fromUint8Array(bytes), revision: latest + 1, updatedAt: db.serverTimestamp() });
       return latest + 1;
@@ -164,7 +175,7 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
   }
 
   function sessionForm(admin, id) {
-    const body = show(admin ? 'Admin sign-in' : 'Cloud events', `<form class="cloud-form">
+    const body = show(admin ? 'Admin sign-in' : 'Your free account', `${admin ? '' : '<p>Sign in free to save your competitions and open them on your other devices. Regular accounts can own up to three competitions; shared competitions do not count toward that limit.</p>'}<form class="cloud-form">
       <label class="field">Email<input name="email" type="email" autocomplete="username" required></label>
       <label class="field">Password<input name="password" type="password" autocomplete="current-password" required></label>
       <div class="actions"><button class="${primary}" name="action" value="signin">Sign in</button>
@@ -196,6 +207,7 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
         if (admin) await auth.signOut(instance);
         return;
       }
+      if (!admin) accountChanged();
       if (admin) {
         const { claims } = await instance.currentUser.getIdTokenResult(true);
         if (!hasAdminRole(claims)) {
@@ -216,7 +228,7 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
         <button class="button" name="action" value="resend">Send link again</button>
         <button class="button ghost" name="action" value="signout">Sign out</button></form>`);
       onSubmit(body, async data => {
-        if (data.get('action') === 'signout') { await auth.signOut(account); if (current(id)) sessionForm(false, id); return; }
+        if (data.get('action') === 'signout') { await auth.signOut(account); accountChanged(); if (current(id)) sessionForm(false, id); return; }
         if (data.get('action') === 'resend') { await auth.sendEmailVerification(user); feedback(body, 'Verification email sent.'); return; }
         await user.reload();
         if (!user.emailVerified) throw new Error('Open the link in your email, then try again.');
@@ -243,26 +255,146 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
       ? await db.getDocsFromServer(db.query(collection, db.where('members', 'array-contains', user.email), db.limit(100)))
       : await db.getDocsFromServer(db.query(collection, db.orderBy('updatedAt', 'desc'), db.limit(100)));
     if (!current(id)) return;
+    const shares = !shared ? await db.getDocsFromServer(db.query(db.collection(events, 'fielddeskCollaborations'), db.where('members', 'array-contains', user.email), db.limit(100))) : null;
+    const ownedSharedIds = new Set((shares?.docs ?? []).filter(entry => entry.get('owner') === user.uid).map(entry => entry.id));
     const event = getEvent();
-    const rows = snapshot.docs.map(entry => `<li><span>${escapeHTML(entry.get('name'))}</span>
-      <button class="button" name="action" value="${escapeHTML(entry.id)}">Open</button></li>`).join('');
+    const sharedEntries = collaborative ? snapshot.docs : shares?.docs ?? [];
+    const currentShared = event ? sharedEntries.find(entry => entry.id === event.id && entry.get('owner') === user.uid) : null;
+    const collaborators = currentShared ? currentShared.get('members').filter(email => email !== user.email) : [];
+    const inviteCollection = db.collection(events, 'fielddeskInvitations');
+    const ownedInvites = await db.getDocsFromServer(db.query(inviteCollection, db.where('owner', '==', user.uid), db.limit(100)));
+    const invite = event ? ownedInvites.docs.find(entry => entry.get('eventId') === event.id) : null;
+    const requests = invite ? await db.getDocsFromServer(db.query(db.collection(invite.ref, 'requests'), db.limit(100))) : null;
+    if (!current(id)) return;
+    const requestRows = requests?.docs.map(entry => `<li><span>${escapeHTML(entry.get('email'))}</span><button class="button" name="action" value="approve:${escapeHTML(entry.id)}" formnovalidate>Approve</button></li>`).join('');
+    const rows = snapshot.docs.map(entry => `<li><span>${escapeHTML(entry.get('name'))}${ownedSharedIds.has(entry.id) ? ' · Shared' : ''}</span>
+      <div class="actions"><button class="button" name="action" value="${escapeHTML(entry.id)}">Open</button>${!shared ? `<button class="button ghost" name="action" value="delete:${escapeHTML(entry.id)}" formnovalidate>Delete</button>` : ''}</div></li>`).join('');
     const body = show('Cloud events', `<p class="cloud-account">${escapeHTML(user.email)}</p>
       <form class="cloud-form">
         ${`<div class="actions"><button class="button ${shared ? '' : 'tinted'}" name="action" value="private" aria-pressed="${!shared}">My events</button>
           <button class="button ${collaborative ? 'tinted' : ''}" name="action" value="collaborative" aria-pressed="${collaborative}">Shared with me</button>${canShare ? `<button class="button ${shared === true ? 'tinted' : ''}" name="action" value="shared">Staff events</button>` : ''}</div>`}
         <p>${collaborative ? 'Open a shared competition to work on it. Changes save to the shared copy.' : shared ? 'Events in this list are shared with FieldDesk admins.' : 'Sign in on another device to open your cloud events.'}</p>
+        ${!shared ? `<p>${canShare ? 'Your account has unlimited competitions.' : `${snapshot.size} of 3 owned competitions. Shared competitions do not count.`}</p>` : ''}
         ${!shared && getEvents().length ? '<button class="button" name="action" value="save-all">Save all competitions on this device</button>' : ''}
         ${event ? `${!collaborative ? `<button class="${primary}" name="action" value="save">Save ${escapeHTML(event.name)} to cloud</button>` : ''}<label class="field">Share this competition with an account email<input name="collaborator" type="email" placeholder="name@example.com"></label><button class="button" name="action" value="invite" formnovalidate>Share editing access</button>` : ''}
+        <label class="field">Have a competition code?<input name="join-code" autocomplete="off" maxlength="32" placeholder="Enter the code"></label>
+        <button class="button" name="action" value="request-access" formnovalidate>Request to join</button>
+        ${event ? invite ? `<p>Code for ${escapeHTML(event.name)}: <strong>${escapeHTML(invite.id)}</strong></p><div class="actions"><button type="button" class="button" data-copy-code>Copy code</button><button class="button ghost" name="action" value="revoke-code" formnovalidate>Disable code</button></div>
+          ${requestRows ? `<p>Requests waiting for your approval</p><ul class="cloud-entries">${requestRows}</ul>` : '<p>No requests waiting.</p>'}`
+          : `<button class="button" name="action" value="make-code" formnovalidate>Create a code for ${escapeHTML(event.name)}</button>` : ''}
+        ${collaborators.length ? `<p>People who can edit this competition</p><ul class="cloud-entries">${collaborators.map(email => `<li><span>${escapeHTML(email)}</span><button class="button ghost" name="action" value="remove:${escapeHTML(email)}" formnovalidate>Remove access</button></li>`).join('')}</ul>` : ''}
         ${rows ? `<ul class="cloud-entries">${rows}</ul>` : '<p>No cloud events yet.</p>'}
         <div class="actions"><button class="button ghost" name="action" value="signout">Sign out</button></div>
       </form>`);
+    body.querySelector('[data-copy-code]')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(invite.id); notify('Competition code copied'); }
+      catch { feedback(body, 'Select and copy the competition code shown above.'); }
+    });
     onSubmit(body, async data => {
       const action = data.get('action');
-      if (action === 'signout') { await auth.signOut(account); initializedAccount = undefined; if (current(id)) sessionForm(false, id); return; }
+      if (action === 'signout') { await auth.signOut(account); initializedAccount = undefined; accountChanged(); if (current(id)) sessionForm(false, id); return; }
       if (action === 'private' || action === 'shared' || action === 'collaborative') { await workspace(id, action === 'shared' ? true : action === 'collaborative' ? 'collaborative' : false); return; }
+      if (action === 'revoke-code') {
+        if (invite && window.confirm('Disable this code? Pending requests will no longer be available. Existing collaborators keep access.')) {
+          await db.deleteDoc(invite.ref); await workspace(id, shared);
+        }
+        return;
+      }
+      if (action.startsWith('remove:')) {
+        const email = action.slice(7);
+        if (!currentShared || !collaborators.includes(email) || !window.confirm(`Remove editing access for ${email}?`)) return;
+        const ref = currentShared.ref;
+        let wasCurrent = false;
+        const revision = await db.runTransaction(events, async transaction => {
+          const existing = await transaction.get(ref);
+          if (!existing.exists() || existing.get('owner') !== user.uid) throw new Error('Only the owner can remove access.');
+          const members = existing.get('members');
+          if (!members.includes(email)) throw new Error('This person no longer has access.');
+          const latest = existing.get('revision');
+          wasCurrent = revisions[ref.path] === latest;
+          transaction.update(ref, { members: members.filter(member => member !== email), revision: latest + 1, updatedAt: db.serverTimestamp() });
+          return latest + 1;
+        });
+        if (wasCurrent) remember(ref.path, revision);
+        notify('Editing access removed'); await workspace(id, shared); return;
+      }
+      if (action.startsWith('delete:')) {
+        const eventId = action.slice(7);
+        const entry = snapshot.docs.find(item => item.id === eventId);
+        if (shared || !entry) return;
+        canRemoveEvent(eventId);
+        if (!window.confirm(`Permanently delete ${entry.get('name')} from your account and this device? Collaborators will lose access.`)) return;
+        const ref = db.doc(events, 'fielddeskUsers', user.uid, 'events', eventId);
+        const collaboration = db.doc(events, 'fielddeskCollaborations', eventId);
+        const quotaRef = db.doc(events, 'fielddeskQuotas', user.uid);
+        await db.runTransaction(events, async transaction => {
+          const previous = await transaction.get(ref);
+          const quota = await transaction.get(quotaRef);
+          if (!previous.exists()) throw new Error('This competition is no longer available.');
+          const ids = quota.exists() ? quota.get('eventIds') : [];
+          if (ids.includes(eventId)) transaction.set(quotaRef, { eventIds: ids.filter(id => id !== eventId), changedId: eventId, updatedAt: db.serverTimestamp() });
+          transaction.delete(ref);
+          transaction.delete(collaboration);
+          for (const invitation of (ownedInvites?.docs ?? []).filter(item => item.get('eventId') === eventId)) transaction.delete(invitation.ref);
+        });
+        delete revisions[ref.path]; delete revisions[collaboration.path];
+        const saved = bindings(); delete saved[`${user.uid}:${eventId}`];
+        try { localStorage.setItem(bindingsKey, JSON.stringify(saved)); } catch { /* Local removal still works. */ }
+        removeEvent(eventId);
+        notify('Competition deleted'); await workspace(id); return;
+      }
+      if (action === 'request-access') {
+        const code = String(data.get('join-code') || '').trim().toLowerCase();
+        if (!/^[a-f0-9]{32}$/.test(code)) throw new Error('Enter the full competition code.');
+        const invitation = db.doc(inviteCollection, code);
+        const found = await db.getDocFromServer(invitation);
+        if (!found.exists() || found.get('owner') === user.uid) throw new Error('That competition code is not available.');
+        const request = db.doc(db.collection(invitation, 'requests'), user.uid);
+        const existing = await db.getDocFromServer(request);
+        if (!existing.exists()) await db.setDoc(request, { email: user.email, createdAt: db.serverTimestamp() });
+        feedback(body, 'Request sent. The competition owner must approve it.');
+        return;
+      }
+      if (action === 'make-code') {
+        const privatePath = `fielddeskUsers/${user.uid}/events/${event.id}`;
+        const bound = boundPath(user, event.id);
+        if (!bound || bound === privatePath) await saveCopy(event, privatePath, true);
+        const code = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
+        await db.setDoc(db.doc(inviteCollection, code), { owner: user.uid, eventId: event.id, createdAt: db.serverTimestamp() });
+        await workspace(id, shared); return;
+      }
+      if (action.startsWith('approve:')) {
+        const requester = requests?.docs.find(entry => entry.id === action.slice(8));
+        if (!invite || !requester) throw new Error('That request is no longer available.');
+        const email = requester.get('email');
+        const ref = db.doc(events, 'fielddeskCollaborations', event.id);
+        const bytes = new TextEncoder().encode(eventPayload(event));
+        if (bytes.byteLength > maxBytes) throw new Error('This competition is too large for cloud storage.');
+        let revision = 1;
+        try {
+          await db.setDoc(ref, { name: event.name, payload: db.Bytes.fromUint8Array(bytes), revision, updatedAt: db.serverTimestamp(), owner: user.uid, members: [user.email, email] });
+          lastContent.set(ref.path, eventPayload(event));
+        } catch (error) {
+          if (error.code !== 'permission-denied') throw error;
+          revision = await db.runTransaction(events, async transaction => {
+            const existing = await transaction.get(ref);
+            if (!existing.exists() || existing.get('owner') !== user.uid) throw new Error('Only the owner can approve requests.');
+            if (existing.get('revision') !== (revisions[ref.path] ?? 0)) throw new Error('A newer cloud copy exists. Export your local changes and open that copy first.');
+            const members = existing.get('members');
+            if (!members.includes(email) && members.length >= 10) throw new Error('This competition already has the maximum number of collaborators.');
+            const next = existing.get('revision') + 1;
+            transaction.update(ref, { members: members.includes(email) ? members : [...members, email], revision: next, updatedAt: db.serverTimestamp() });
+            return next;
+          });
+        }
+        remember(ref.path, revision); bind(user, event.id, ref.path);
+        await db.deleteDoc(requester.ref);
+        notify('Request approved. They can open it from Shared with me.');
+        await workspace(id, shared); return;
+      }
       if (action === 'save-all') {
         for (const local of getEvents()) {
-          const path = boundPath(user, local.id) || `fielddeskUsers/${user.uid}/events/${local.id}`;
+          const path = boundPath(user, local.id) || (ownedSharedIds.has(local.id) ? `fielddeskCollaborations/${local.id}` : `fielddeskUsers/${user.uid}/events/${local.id}`);
           await saveCopy(local, path, true);
         }
         try { localStorage.setItem('fielddesk-cloud-local-owner', user.uid); } catch { /* Saving still works for this session. */ }
@@ -270,6 +402,8 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
         await workspace(id); return;
       }
       if (action === 'invite') {
+        const privatePath = `fielddeskUsers/${user.uid}/events/${event.id}`;
+        if (!boundPath(user, event.id) || boundPath(user, event.id) === privatePath) await saveCopy(event, privatePath, true);
         const email = String(data.get('collaborator') || '').trim();
         if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254 || email === user.email) throw new Error('Enter the other person’s account email.');
         const ref = db.doc(events, 'fielddeskCollaborations', event.id);
@@ -286,7 +420,9 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
             if (!existing.exists() || existing.get('owner') !== user.uid) throw new Error('Only the owner can change who can edit this competition.');
             if (existing.get('revision') !== (revisions[ref.path] ?? 0)) throw new Error('A newer cloud copy exists. Export your local changes and open that copy first.');
             const next = existing.get('revision') + 1;
-            transaction.update(ref, { members: [user.email, email], revision: next, updatedAt: db.serverTimestamp() });
+            const members = existing.get('members');
+            if (!members.includes(email) && members.length >= 10) throw new Error('This competition already has the maximum number of collaborators.');
+            transaction.update(ref, { members: members.includes(email) ? members : [...members, email], revision: next, updatedAt: db.serverTimestamp() });
             return next;
           });
         }
@@ -295,11 +431,11 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
         await workspace(id, 'collaborative'); return;
       }
       if (action === 'save') {
-        await saveCopy(event, db.doc(collection, event.id).path);
+        await saveCopy(event, !shared && ownedSharedIds.has(event.id) ? `fielddeskCollaborations/${event.id}` : db.doc(collection, event.id).path);
         if (current(id)) await workspace(id, shared);
         return;
       }
-      const ref = db.doc(collection, action);
+      const ref = !shared && ownedSharedIds.has(action) ? db.doc(events, 'fielddeskCollaborations', action) : db.doc(collection, action);
       const saved = await db.getDocFromServer(ref);
       if (!saved.exists()) throw new Error('That cloud event is no longer available.');
       const restored = readBackup(new TextDecoder().decode(saved.get('payload').toUint8Array()));
@@ -418,7 +554,15 @@ export function cloudFeatures({ getEvent, getEvents, restoreEvent, notify }) {
   void config().then(async configured => {
     if (!configured.config) return;
     sdk = await (connection ??= connectFirebase(configured).catch(error => { connection = undefined; throw error; }));
-
+    accountChanged();
   }).catch(() => {});
-  return { open, changed };
+  async function createCompetition(event, localCount) {
+    const configured = await config();
+    if (!configured.config) { if (localCount >= 3) throw new Error('You can have up to three competitions on this device.'); return; }
+    sdk = await (connection ??= connectFirebase(configured).catch(error => { connection = undefined; throw error; }));
+    const user = sdk.account.currentUser;
+    if (!user?.emailVerified) { if (localCount >= 3) throw new Error('You can have up to three competitions. Sign in to save them across devices.'); return; }
+    await saveCopy(event, `fielddeskUsers/${user.uid}/events/${event.id}`, true);
+  }
+  return { open, changed, createCompetition, signedIn: () => !!sdk?.account.currentUser };
 }

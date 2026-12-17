@@ -24,7 +24,9 @@ npm start
 
 ## Firebase cloud events and admin visits
 
-Open **Competition → Cloud events** to create an account or sign in. Save the current event to open it on another device. The cloud copy includes the roster, schedule, scores, and score history. Two devices editing the same copy are asked to open the latest version before uploading again. The **Staff events** list is shared by verified accounts with the FieldDesk admin role.
+Use **Sign in** in the top bar to create a free account or sign in. Competitions save to your account and can be opened on another device. Regular accounts can own up to three competitions; competitions shared with them do not count. In **My events**, delete an owned cloud competition to free a space. Existing local events remain on the device if they cannot all be saved.
+
+To collaborate, the owner opens their competition, chooses **Account**, and creates a competition code. A signed-in person can enter that code to request access. The owner approves the request in their account panel; the collaborator can then open the event under **Shared with me**. The owner can disable the code or remove access. A removed person may still have an earlier local copy. Two devices editing the same copy are asked to open the latest version before uploading again; simultaneous changes are not merged automatically. The **Staff events** list is shared by verified accounts with the FieldDesk admin role.
 
 Click the FieldDesk logo three times in quick succession, then sign in with your admin account email and password to see daily and seven-day visits. Google sign-in works for cloud events. Admin statistics require a fresh password sign-in.
 
@@ -37,7 +39,7 @@ Click the FieldDesk logo three times in quick succession, then sign in with your
 5. Have each intended admin create a Firebase account and verify the email. From an environment with Firebase Auth admin access, run `node scripts/firebase-admin.mjs grant <account-email>` for the verified accounts you want to authorize. The script uses Application Default Credentials or `FIELDDESK_FIREBASE_CREDENTIALS` from a private environment variable.
 6. To count visits, set `FIELDDESK_FIREBASE_METRICS=1` and give the server a Firebase service identity that can write Firestore data. Use Application Default Credentials where available. On hosting that requires a service account key, add its JSON as the private `FIELDDESK_FIREBASE_CREDENTIALS` secret. Keep it out of Git and separate from the admin provisioning credentials.
 
-For local Firebase testing, start `npx -y firebase-tools@latest emulators:start --only auth,firestore --project demo-fielddesk` with Java 25 or newer. In the app server environment, set `FIELDDESK_DEV=1`, `FIELDDESK_FIREBASE_EMULATORS=1`, `FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099`, and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8180`. Set `FIELDDESK_FIREBASE_METRICS=1` to test visit counting in the emulator. Use test accounts there.
+For local Firebase testing, start `npx -y firebase-tools@latest emulators:start --only auth,firestore --project demo-fielddesk` with Java 25 or newer. In the app server environment, set `FIELDDESK_DEV=1`, `FIELDDESK_FIREBASE_EMULATORS=1`, `FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099`, and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8180`. Set `FIELDDESK_FIREBASE_METRICS=1` to test visit counting in the emulator. Use test accounts there. With the emulators running, `node test/firebase-rules-emulator.mjs` checks that the account limit cannot be bypassed with direct database writes.
 
 ## Contribute
 

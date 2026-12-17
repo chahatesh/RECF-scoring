@@ -843,3 +843,8 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
 .admin-events li { display: flex; justify-content: space-between; gap: 12px; }
 .admin-events span { overflow-wrap: anywhere; }
 .admin-events time { flex: none; color: var(--muted); font-size: .875rem; }
+
+.topbar-actions .account-button { color: var(--white); background: var(--blue); border-color: var(--blue); font-weight: 700; }
+.topbar-actions .account-button:hover { background: var(--blue-hover); border-color: var(--blue-hover); }
+
+.cloud-form strong { overflow-wrap: anywhere; }

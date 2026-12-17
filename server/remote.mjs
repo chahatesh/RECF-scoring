@@ -190,12 +190,8 @@ function updateCompetition(room, data) {
 
 export function remoteAPI(env = process.env, suppliedStore) {
   const store = suppliedStore ?? (env.DB_HOST ? postgresRooms(env) : env.FIELDDESK_DEV === '1' ? memoryRooms() : REMOTE);
-  let windowStart = 0;
-  let attempts = 0;
-
-  function limitCreation(now) {
-    if (now - windowStart >= 60_000) { windowStart = now; attempts = 0; }
-    if (++attempts > 20) reject(429, 'Too many new sessions. Try again in a minute.');
+  async function limit(key, maximum) {
+    if (!await store.consume(key, maximum, 60_000)) reject(429, 'Too many requests. Try again in a minute.');
   }
 
   async function audienceRequest(kind, action, body, origin, now) {
@@ -204,7 +200,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
     if (action === 'create') {
       const event = parseEvent(body.event);
       const live = projector ? { snapshot: displaySnapshot(body.snapshot, body.sentAt, now), revision: 1 } : {};
-      limitCreation(now);
+      await limit('create', 60);
       await store.ready();
       const token = newToken();
       const viewer = newToken();
@@ -276,7 +272,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
       }
       if (operation === 'create') {
         if (!validateSnapshot(body.snapshot)) reject(400, 'Open the scorekeeper and try again.');
-        limitCreation(now);
+        await limit('create', 60);
         await store.ready();
         const token = newToken();
         const code = newCode();
@@ -294,6 +290,10 @@ export function remoteAPI(env = process.env, suppliedStore) {
 
       if (!validCode(body.code) || !validToken(body.token)) reject(400, 'Enter a valid pairing code.');
       if (!['join', 'host', 'peek', 'read', 'command', 'leave', 'close'].includes(operation)) reject(404, 'Unknown controller request.');
+      if (operation === 'join') {
+        await limit('join:global', 600);
+        await limit(`join:${digest(body.code)}`, 30);
+      }
       const tokenHash = digest(body.token);
       if (operation === 'peek' || (operation === 'read' && body.heartbeat === false)) {
         const desk = operation === 'peek';
@@ -367,7 +367,7 @@ export function remoteAPI(env = process.env, suppliedStore) {
       if (result === null) noSession();
       send(res, 200, result);
     } catch (error) {
-      if (error instanceof HttpIssue) send(res, error.status, { error: error.message });
+      if (error instanceof HttpIssue) { if (error.status === 429) res.setHeader('Retry-After', '60'); send(res, error.status, { error: error.message }); }
       else {
         console.error('FieldDesk controller storage request failed', error.code || error.name);
         send(res, 503, { error: 'Controller service is temporarily unavailable. Try again shortly.' });

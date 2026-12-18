@@ -36,7 +36,7 @@ const icons = {
 export const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || ''}</svg>`;
 export const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 export const named = value => value.charAt(0).toUpperCase() + value.slice(1);
-export const brandButton = () => '<a class="brand" href="#score" data-action="brand">FieldDesk</a>';
+export const brandButton = () => '<a class="brand" href="/#score" data-action="brand">FieldDesk</a>';
 export const badge = (text, style = '') => `<span class="badge ${style}">${escapeHTML(text)}</span>`;
 export const button = (label, action, glyph = '', style = '', attributes = '') =>
   `<button type="button" class="button ${style}" data-action="${action}" ${attributes}>${glyph ? icon(glyph) : ''}${escapeHTML(label)}</button>`;

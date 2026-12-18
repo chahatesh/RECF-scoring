@@ -24,9 +24,9 @@ npm start
 
 ## Firebase cloud events and admin visits
 
-Use **Sign in** in the top bar to create a free account or sign in. Competitions save to your account and can be opened on another device. Regular accounts can own up to three competitions; competitions shared with them do not count. In **My events**, delete an owned cloud competition to free a space. Existing local events remain on the device if they cannot all be saved.
+Open **Account** from the top bar. After sign-in, competition rosters, schedules, and saved results sync automatically across your devices. Edits made offline sync when you reconnect. If two devices edit the same copy before syncing, use **Manage** to back up your local changes and load the cloud copy. Regular accounts can own three competitions. Competitions shared with you do not use a space.
 
-To collaborate, the owner opens their competition, chooses **Account**, and creates a competition code. A signed-in person can enter that code to request access. The owner approves the request in their account panel; the collaborator can then open the event under **Shared with me**. The owner can disable the code or remove access. A removed person may still have an earlier local copy. Two devices editing the same copy are asked to open the latest version before uploading again; simultaneous changes are not merged automatically. The **Staff events** list is shared by verified accounts with the FieldDesk admin role.
+To share a competition, select **Share editing** on its match desk, then **Create join code**. The other person enters the code under **Account → Join with a code**. Approve their request in **Manage** before they can open the competition under **Shared with you**. The owner can disable a code or remove an editor.
 
 Click the FieldDesk logo three times in quick succession, then sign in with your admin account email and password to see daily and seven-day visits. Google sign-in works for cloud events. Admin statistics require a fresh password sign-in.
 

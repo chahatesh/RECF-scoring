@@ -3,7 +3,7 @@ import { CALLS, editableResult, engageFinals, eventChampion, finalsEligible, mat
   qualifierMatches, redCards, resolvePlayoff, rosterTeam, slotTime, soloScore, soloStandings, standings } from './event.mjs';
 import { badge, button, dateText, empty, escapeHTML, icon, matchCall, segmentation } from './ui.mjs';
 
-const TABS = { desk: 'Match desk', schedule: 'Schedule', teams: 'Teams', standings: 'Standings', solo: 'Skills', playoffs: 'Playoffs' };
+const TABS = { desk: 'Match desk', schedule: 'Schedule', teams: 'Teams', standings: 'Rankings' };
 
 const attrib = (id, extra = '') => `data-id="${escapeHTML(id)}" ${extra}`;
 const showNum = result => `<span class="num">${escapeHTML(result)}</span>`;
@@ -87,18 +87,13 @@ function scheduleView(event) {
       : button('Add team', 'new-team', 'plus', 'primary') + addMatch);
   }
   const unscored = pendingQualifications(event);
-  const positions = new Map(unscored.map((match, index) => [match.id, index]));
   const rows = matches.map(match => {
     const points = matchPoints(event.game, match, match);
     const click = match.results.length ? (editableResult(event, match) ? button('Edit score', 'open-match', '', 'small', attrib(match.id))
       : button('View', 'match-details', '', 'small', attrib(match.id))) : button('Score match', 'open-match', 'next', 'small tinted', attrib(match.id));
     const time = slotTime(event, match);
     const calls = Object.values(match.results[0]?.calls ?? {}).filter(call => call.status !== 'clear');
-    const position = positions.get(match.id);
-    const tools = !event.playoffs && position !== undefined
-      ? button('Edit match', 'edit-custom-match', 'edit', 'small', attrib(match.id))
-        + button('Earlier', 'move-qualification', '', 'small', attrib(match.id, `data-value="-1" ${position === 0 ? 'disabled' : ''}`))
-        + button('Later', 'move-qualification', '', 'small', attrib(match.id, `data-value="1" ${position === unscored.length - 1 ? 'disabled' : ''}`)) : '';
+    const tools = !event.playoffs && !match.results.length ? button('Edit match', 'edit-custom-match', '', 'small ghost', attrib(match.id)) : '';
     return `<tr><td><b class="num">${escapeHTML(match.label)}</b><span class="table-sub">${match.custom ? 'Custom match' : `Round ${showNum(match.round)}`}</span></td>
       <td>Field ${showNum(match.field)}${time ? `<span class="table-sub num">${escapeHTML(time)}</span>` : ''}</td>
       <td>${tokens(event, match.red, 'red', match.extras)}</td><td>${tokens(event, match.blue, 'blue', match.extras)}</td>
@@ -225,23 +220,32 @@ function playoffsView(event) {
 }
 
 export function eventView(events, event, tab, field = 0, awards = false) {
-  const title = `<header class="event-heading between"><h1>${escapeHTML(event?.name ?? 'Competition')}</h1>
-    <div class="heading-actions">${eventChampion(event) ? button(awards ? 'End awards' : 'Show awards', 'awards', 'trophy') : ''}
-    ${button('Cloud events', 'cloud-events')}
-    ${event ? button('Phones and screens', 'share-devices') + button('Export', 'event-export') + button('Settings', 'event-settings') + button('New event', 'new-event', 'plus')
-      : button('Import backup', 'event-import', 'upload')}</div></header>`;
   if (!event) {
-    return `${title}<section class="event-start" aria-labelledby="event-start-title">
-      <h2 id="event-start-title">Set up your match desk</h2>
-      <p>Add teams, build a schedule, and score RECF Engage or Achieve matches.</p>
-      <div class="actions">${button('New event', 'new-event', 'plus', 'primary')}${button('Try a sample event', 'demo-event', '', 'ghost')}</div>
-    </section>`;
+    return `<header class="event-heading"><h1>Competition</h1></header>
+      <section class="event-start" aria-labelledby="event-start-title">
+        <h2 id="event-start-title">Set up your match desk</h2>
+        <p>Add teams, build a schedule, and score RECF Engage or Achieve matches.</p>
+        <div class="actions">${button('New competition', 'new-event', 'plus', 'primary')}${button('Import backup', 'event-import', '', 'ghost')}${button('Try a sample', 'demo-event', '', 'ghost')}</div>
+      </section>`;
   }
+  const manageURL = `/account?competition=${encodeURIComponent(event.id)}`;
+  const title = `<header class="event-heading between"><div><h1>${escapeHTML(event.name)}</h1>
+    <p class="event-meta">${escapeHTML(GAMES[event.game].name)} <span aria-hidden="true">·</span> <span data-event-sync role="status"></span>
+      <a href="${manageURL}" data-action="page" data-value="account" data-competition="${escapeHTML(event.id)}" data-sync-review hidden>Review sync</a></p></div>
+    <div class="heading-actions"><a class="button ghost" href="${manageURL}" data-action="page" data-value="account" data-competition="${escapeHTML(event.id)}">Share editing</a>
+    <details class="competition-menu"><summary class="button">Options</summary><div>
+      ${button('Competition settings', 'event-settings')}
+      ${eventChampion(event) ? button(awards ? 'End awards' : 'Show awards', 'awards') : ''}
+      ${button('Export or import', 'event-export')}
+      ${button('New competition', 'new-event')}</div></details></div></header>`;
   const sections = { desk: deskView, schedule: scheduleView, teams: teamView, standings: standingsView, solo: soloView, playoffs: playoffsView };
-  return `${title}<div class="event-toolbar" role="group" aria-label="Event controls">
-    ${events.length > 1 ? `<div class="event-switch"><label for="event-select">Switch event</label><select id="event-select" data-event-select>${events.map(entry =>
+  const extra = { solo: 'Skills', playoffs: 'Playoffs' };
+  return `${title}<div class="event-toolbar" role="group" aria-label="Competition views">
+    <div class="event-tabs">${segmentation(TABS, tab, 'event-tab', 'Competition views')}
+    <details class="competition-menu"><summary class="button" ${extra[tab] ? 'aria-current="true"' : ''}>${extra[tab] ?? 'More views'}</summary><div>
+      ${Object.entries(extra).map(([key, name]) => button(name, 'event-tab', '', '', `data-value="${key}" ${tab === key ? 'aria-current="true"' : ''}`)).join('')}</div></details></div>
+    ${events.length > 1 ? `<div class="event-switch"><label for="event-select">Competition</label><select id="event-select" data-event-select>${events.map(entry =>
       `<option value="${escapeHTML(entry.id)}" ${entry.id === event.id ? 'selected' : ''}>${escapeHTML(entry.name)}</option>`).join('')}</select></div>` : ''}
-    <div class="event-tabs">${segmentation(TABS, tab, 'event-tab', 'Event sections')}</div>
   </div>
   ${sections[tab](event, field)}`;
 }

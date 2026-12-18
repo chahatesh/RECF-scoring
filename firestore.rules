@@ -61,6 +61,7 @@ service cloud.firestore {
 
     match /fielddeskUsers/{uid}/events/{eventId} {
       function owner() { return verified() && request.auth.uid == uid; }
+      function sharedCopy() { return /databases/$(database)/documents/fielddeskCollaborations/$(eventId); }
       allow get: if owner();
       allow list: if owner() && request.query.limit <= 100;
       allow create: if owner() && validEvent(eventId) && request.resource.data.revision == 1
@@ -68,9 +69,11 @@ service cloud.firestore {
           && eventId in getAfter(/databases/$(database)/documents/fielddeskQuotas/$(uid)).data.eventIds
           && (!exists(/databases/$(database)/documents/fielddeskQuotas/$(uid))
             || !(eventId in get(/databases/$(database)/documents/fielddeskQuotas/$(uid)).data.eventIds))));
-      allow update: if owner() && validEvent(eventId) && request.resource.data.revision == resource.data.revision + 1;
+      allow update: if owner() && validEvent(eventId) && request.resource.data.revision == resource.data.revision + 1
+        && (!existsAfter(sharedCopy()) || getAfter(sharedCopy()).data.owner != uid);
       allow delete: if owner() && !existsAfter(/databases/$(database)/documents/fielddeskCollaborations/$(eventId))
-        && (admin() || (existsAfter(/databases/$(database)/documents/fielddeskQuotas/$(uid))
+        && (admin() || !exists(/databases/$(database)/documents/fielddeskQuotas/$(uid))
+          || (existsAfter(/databases/$(database)/documents/fielddeskQuotas/$(uid))
           && !(eventId in getAfter(/databases/$(database)/documents/fielddeskQuotas/$(uid)).data.eventIds)));
     }
 
@@ -81,7 +84,7 @@ service cloud.firestore {
       allow update: if admin() && validEvent(eventId) && request.resource.data.revision == resource.data.revision + 1;
     }
 
-    // Collaboration documents: owner and one invited verified email, a bounded backup and revision.
+    // Collaboration documents: owner and approved verified emails, a bounded backup and revision.
     match /fielddeskCollaborations/{eventId} {
       function member() { return verified() && request.auth.token.email in resource.data.members; }
       function validCollaboration() {
@@ -105,7 +108,10 @@ service cloud.firestore {
           && (next.members.size() <= 8 || (next.members[8] is string && next.members[8].size() > 3 && next.members[8].size() <= 254))
           && (next.members.size() <= 9 || (next.members[9] is string && next.members[9].size() > 3 && next.members[9].size() <= 254));
       }
-      allow get: if member();
+      // Owners may check for a missing shared copy in the approval transaction.
+      allow get: if member() || (verified()
+        && !exists(/databases/$(database)/documents/fielddeskCollaborations/$(eventId))
+        && exists(/databases/$(database)/documents/fielddeskUsers/$(request.auth.uid)/events/$(eventId)));
       allow list: if member() && request.query.limit <= 100;
       allow create: if verified() && validCollaboration() && request.resource.data.owner == request.auth.uid
         && exists(/databases/$(database)/documents/fielddeskUsers/$(request.auth.uid)/events/$(eventId))
@@ -125,7 +131,7 @@ service cloud.firestore {
       function owner() { return verified() && request.auth.uid == resource.data.owner; }
       function validInvite() {
         let next = request.resource.data;
-        return code.matches('^[a-f0-9]{32}$')
+        return (code.matches('^[0-9A-HJKMNP-TV-Z]{12}$') || code.matches('^[a-f0-9]{32}$'))
           && next.keys().hasOnly(['owner', 'eventId', 'createdAt'])
           && next.keys().hasAll(['owner', 'eventId', 'createdAt'])
           && next.owner == request.auth.uid
@@ -135,7 +141,7 @@ service cloud.firestore {
             || (exists(/databases/$(database)/documents/fielddeskCollaborations/$(next.eventId))
               && get(/databases/$(database)/documents/fielddeskCollaborations/$(next.eventId)).data.owner == request.auth.uid));
       }
-      allow get: if verified();
+      allow get: if owner() || (verified() && code.matches('^[a-f0-9]{32}$'));
       allow list: if owner() && request.query.limit <= 100;
       allow create: if verified() && validInvite();
       allow delete: if owner();
@@ -152,6 +158,7 @@ service cloud.firestore {
         allow list: if inviteOwner() && request.query.limit <= 100;
         allow create: if verified() && request.auth.uid == uid && validRequest()
           && exists(/databases/$(database)/documents/fielddeskInvitations/$(code))
+          && exists(/databases/$(database)/documents/fielddeskUsers/$(invitation().data.owner)/events/$(invitation().data.eventId))
           && invitation().data.owner != request.auth.uid;
         allow delete: if verified() && (request.auth.uid == uid || inviteOwner());
       }

@@ -170,11 +170,6 @@ const prettyStatus = status => ({
   reconnecting: 'Reconnecting', expired: 'Connect phone',
 })[status];
 
-export function controllerButton(status) {
-  return `<button class="button ${status === 'connected' ? 'tinted' : ''} connect-button" type="button" data-action="pair-phone" aria-label="${prettyStatus(status)}">
-    ${icon('phone')}<span>${prettyStatus(status)}</span></button>`;
-}
-
 export function pairingPanel(room, status) {
   return `<div class="pair-grid"><div class="pair-image"><img class="pair-qr" src="${escapeHTML(room.qr)}" width="185" height="185" alt="Pairing QR code"></div>
     <div><p>Up to four scorekeepers can scan the same QR code or enter the pairing code.</p>

@@ -1,14 +1,14 @@
 import { GAMES, MODES, TIERS, ZONES, blankCard, cleanCard, evaluate, goalName, number, setCardValue } from './rules.mjs';
 import { CALLS, addEngageTiebreak, beginAchievePlayoffs, beginEngageFinals, createSchedule, editableResult, eventChampion, finalsEligible,
-  makeEvent, makeTeam, matchReady, matchSlots, minimumTeams, moveQualification, nextMatch, parseRoster, pendingQualifications,
+  makeEvent, makeTeam, matchReady, matchSlots, minimumTeams, nextMatch, parseRoster, pendingQualifications,
   promoteQualification, qualificationCounts, qualifierMatches, resolvePlayoff, rosterTeam, saveQualification, slotTime, uid } from './event.mjs';
 import { badge, brandButton, button, dateText, escapeHTML, icon } from './ui.mjs';
 import { scoreView, refreshScore } from './score-view.mjs';
 import { eventView, historyEntries, historyView, teamNumbers } from './event-view.mjs';
-import { FIELD_DISPLAY, download, exportScores, isWorkspaceUpdate, loadState, readBackup, saveState } from './storage.mjs';
+import { FIELD_DISPLAY, accountWorkspace, download, exportScores, isWorkspaceUpdate, loadState, readBackup, saveState } from './storage.mjs';
 import { MatchClock, countdownView, refreshClock } from './timer.mjs';
 import { bindTimeline, recordTimedScore, timelineView, validTimeline } from './score-timeline.mjs';
-import { controllerButton, hostController, pairingPanel, startPhoneController } from './controller.mjs';
+import { hostController, pairingPanel, startPhoneController } from './controller.mjs';
 import { showFieldDisplay } from './field-display.mjs';
 import { displayPublisher } from './display-sharing.mjs';
 import { participantPublisher, participantRankings } from './participant-sharing.mjs';
@@ -18,13 +18,20 @@ const $ = selector => document.querySelector(selector);
 const root = $('#main-content');
 const modal = $('#modal');
 const NAV = { score: 'Scorekeeper', event: 'Competition', history: 'History' };
+const route = () => location.pathname.replace(/\/$/, '') === '/account' || location.hash === '#account'
+  ? 'account' : Object.keys(NAV).find(view => `#${view}` === location.hash) || 'score';
+const pageURL = (view, competition) => view === 'account'
+  ? (competition ? `/account?competition=${encodeURIComponent(competition)}` : '/account') : `/#${view}`;
 const EVENT_TABS = ['desk', 'schedule', 'teams', 'standings', 'solo', 'playoffs'];
 
 let state = loadState();
 let cloud;
-let openingCloud = false;
+let account;
+let accountModule;
+let workspaceUid = '';
 let storageReady = true;
-let page = Object.keys(NAV).find(view => `#${view}` === location.hash) || 'score';
+let page = route();
+let workPage = page === 'account' ? 'score' : page;
 let eventTab = 'desk';
 let deskField = 0;
 let context = null;
@@ -48,7 +55,7 @@ const scorecard = () => cleanCard(gameKey(), modeKey(), state.drafts[draftKey()]
 const activeEvent = () => state.events.find(event => event.id === state.active) ?? state.events.at(-1);
 const byId = (entries, id) => entries.find(entry => entry.id === id);
 const participantShare = participantPublisher(id => byId(state.events, id), id =>
-  page === 'score' && context?.kind === 'match' && context.eventId === id && !context.editing ? context.id : undefined);
+  workPage === 'score' && context?.kind === 'match' && context.eventId === id && !context.editing ? context.id : undefined);
 const labelAttr = value => escapeHTML(value ?? '');
 const cleanText = (value, length) => String(value ?? '').trim().slice(0, length);
 const options = (map, selected) => Object.entries(map).map(([key, label]) => `<option value="${labelAttr(key)}" ${key === selected ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('');
@@ -62,19 +69,21 @@ function notify(message) {
 }
 
 function statusBar() {
-  const display = `<a class="button display-link" href="?display=1" target="_blank" rel="noopener" data-display-link aria-label="Open field display" title="Open field display">${icon('display')}<span>Field display</span></a>
-    <button class="button share-button" type="button" data-action="share-display" aria-label="Share display" title="Share display">${icon('link')}<span>Share</span></button>`;
+  const signedIn = cloud?.signedIn();
+  const devices = page === 'score' || (page === 'event' && activeEvent())
+    ? '<button class="button ghost device-button" type="button" data-action="share-devices">Devices</button>' : '';
   return `<div class="topbar-inner">${brandButton()}
     <nav class="nav" aria-label="Main navigation">${Object.entries(NAV).map(([view, label]) =>
-      `<a class="nav-item" href="#${view}" data-action="page" data-value="${view}" ${view === page ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
-    <div class="topbar-actions"><button class="button account-button" type="button" data-action="cloud-events">${cloud?.signedIn() ? 'Account' : 'Sign in'}</button>${page === 'history' ? '' : display}${controllerButton(phoneHost.status)}</div>
+      `<a class="nav-item" href="${pageURL(view)}" data-action="page" data-value="${view}" ${view === page ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+    <div class="topbar-actions">${devices}<a class="button account-button" href="/account" data-action="page" data-value="account"
+      data-account-link ${page === 'account' ? 'aria-current="page"' : ''}>${signedIn ? 'Account' : 'Sign in'}</a></div>
     ${storageReady ? '' : '<p class="storage-error" role="alert">Browser storage unavailable</p>'}</div>`;
 }
 
-function persist(message) {
+function persist(message, sync = true) {
   const before = storageReady;
-  storageReady = saveState(state);
-  if (!openingCloud) cloud?.changed(activeEvent());
+  storageReady = saveState(state, workspaceUid);
+  if (sync) cloud?.changed((context?.eventId && byId(state.events, context.eventId)) || activeEvent());
   if (before !== storageReady) $('#topbar').innerHTML = statusBar();
   if (message || before !== storageReady) notify(storageReady ? (message || 'Storage is available again') : 'Browser storage is full or unavailable. Export your event to keep a copy.');
 }
@@ -91,11 +100,14 @@ function render({ moveFocus = false, preserve = false } = {}) {
   } else if (page === 'event') {
     const event = activeEvent();
     root.innerHTML = eventView(state.events, event, eventTab, deskField, awardsEvent === event?.id);
+    refreshCloud();
+  } else if (page === 'account') {
+    renderAccount();
   } else {
     root.innerHTML = historyView(state, historyFilters);
   }
   if (page !== 'score') {
-    updateCountdown?.(0);
+    if (workPage !== 'score') updateCountdown?.(0);
     relayDisplay(true);
   }
   if (moveFocus) {
@@ -111,23 +123,31 @@ function render({ moveFocus = false, preserve = false } = {}) {
   if (phoneHost.room) phoneHost.setCompetition(phoneCompetition());
 }
 
-function go(view, clear = true) {
-  if (!NAV[view]) return;
-  if (clear && context) {
+function go(view, clear = true, { competition, push = true } = {}) {
+  if (!NAV[view] && view !== 'account') return;
+  const returningToDesk = page === 'account' && view === workPage;
+  if (page === 'account' && view !== 'account') account?.stop();
+  if (clear && context && view !== 'account' && !returningToDesk) {
     context = null;
     clock.reset(state.game, state.mode, false);
   }
   page = view;
-  if (view !== 'event') awardsEvent = undefined;
-  controlTarget = crypto.randomUUID();
-  if (location.hash !== `#${view}`) history.pushState({}, '', `${location.pathname}${location.search}#${view}`);
+  if (view !== 'account') {
+    workPage = view;
+    if (view !== 'event') awardsEvent = undefined;
+    if (!returningToDesk) controlTarget = crypto.randomUUID();
+  }
+  const url = pageURL(view, competition);
+  if (push && location.pathname + location.search + location.hash !== url) history.pushState({}, '', url);
+  document.title = view === 'account' ? 'Account · FieldDesk' : 'FieldDesk';
   render({ moveFocus: true });
+  cloud?.wake(0);
 }
 
 function relayDisplay(refreshSchedule = false) {
-  const event = context?.eventId ? byId(state.events, context.eventId) : page === 'event' ? activeEvent() : null;
+  const event = context?.eventId ? byId(state.events, context.eventId) : workPage === 'event' ? activeEvent() : null;
   let relay = { eventId: event?.id, filterField: deskField };
-  if (page === 'score') {
+  if (workPage === 'score') {
     const { total, red, blue } = evaluate(gameKey(), modeKey(), scorecard());
     const match = context?.kind === 'match' && event ? byId(event.matches, context.id) : null;
     relay = { ...relay, game: gameKey(), matchId: match?.id, field: match?.field, teamIds: context?.teamIds,
@@ -152,7 +172,7 @@ function relayDisplay(refreshSchedule = false) {
 }
 
 function syncClock(relay, refreshSchedule = false) {
-  if (page === 'score') {
+  if (workPage === 'score') {
     if (clock.run !== recordedRun) {
       recordedRun = clock.run;
       timedSamples = [];
@@ -181,7 +201,7 @@ function resultTimeline() {
 }
 
 function phoneCompetition() {
-  const event = page === 'event' ? activeEvent() : byId(state.events, context?.eventId);
+  const event = workPage === 'event' ? activeEvent() : byId(state.events, context?.eventId);
   if (!event) return null;
   const matches = event.matches.filter(match => (!deskField || match.field === deskField) && matchReady(event, match)
     && !(context?.kind === 'match' && context.id === match.id));
@@ -193,8 +213,8 @@ function phoneCompetition() {
 
 function controlSnapshot() {
   const blocked = modal.open && !modal.querySelector('[data-pair-status], [data-display-share], [data-participants-share]');
-  if (page !== 'score') {
-    const event = page === 'event' ? activeEvent() : null;
+  if (workPage !== 'score') {
+    const event = workPage === 'event' ? activeEvent() : null;
     const pending = event && nextMatch(event, deskField);
     const teams = pending ? matchSlots(event, pending) : null;
     const red = teams ? teamNumbers(event, teams.red) : '';
@@ -219,8 +239,8 @@ function controlSnapshot() {
 }
 
 function updateConnectionStatus(status) {
-  const holder = $('#topbar [data-action="pair-phone"]');
-  if (holder) holder.outerHTML = controllerButton(status);
+  const holder = $('#topbar [data-action="share-devices"]');
+  if (holder) holder.setAttribute('aria-label', status === 'connected' ? 'Devices, phone connected' : 'Devices');
   const label = modal.querySelector('[data-pair-status]');
   if (label) label.textContent = status === 'connected' ? 'Phone connected' : status === 'waiting' ? 'Waiting for phone' : 'Reconnecting';
 }
@@ -320,7 +340,7 @@ function undoScore() {
   state.drafts[draftKey()] = card;
   trackScore(evaluate(gameKey(), modeKey(), card));
   render({ preserve: true });
-  persist('Last score change undone');
+  persist('Last score change undone', false);
 }
 
 function changeCard(key, nextValue, activeInput = null) {
@@ -336,19 +356,19 @@ function changeCard(key, nextValue, activeInput = null) {
   state.drafts[draftKey()] = card;
   trackScore(refreshScore(root, game, mode, card, activeInput));
   updateUndo();
-  persist();
+  persist(undefined, false);
   relayDisplay();
   phoneHost.wake();
 }
 
 function setStop(value) {
   const stop = root.querySelector('[data-stop]');
-  if (!stop) return;
+  if (!stop && !(page === 'account' && context?.showStop)) return;
   const card = scorecard();
   card.stop = number(value, 0, 60);
-  stop.value = card.stop;
+  if (stop) stop.value = card.stop;
   state.drafts[draftKey()] = card;
-  persist();
+  persist(undefined, false);
   phoneHost.wake();
 }
 
@@ -398,7 +418,7 @@ function practiceTeamForm() {
     `<input name="team-${index}" maxlength="80" value="${labelAttr(teams[index])}" placeholder="Team name or number">`)).join('');
   dialog('Match teams', fields, values => {
     state.practiceTeams[key] = labels.map((_, index) => cleanText(values.get(`team-${index}`), 80));
-    persist();
+    persist(undefined, false);
     relayDisplay();
   }, 'Save teams');
 }
@@ -428,15 +448,13 @@ function eventForm(event = null) {
       render();
     } else {
       const created = makeEvent(values.get('game'), name, settings);
-      await cloud.createCompetition(created, state.events.length);
-      state.events.push(created);
+      await cloud.createCompetition(created);
       state.active = created.id;
       eventTab = 'teams';
       persist('Event created');
       go('event');
     }
-  }, event ? 'Save settings' : 'Create event', event
-    ? `<span class="modal-extra">${button('Delete event', 'delete-event', '', 'danger ghost')}</span>` : '');
+  }, event ? 'Save settings' : 'Create competition');
   if (!event) form.elements.game.addEventListener('change', () => {
     form.elements.interval.value = form.elements.game.value === 'engage' ? '3' : '5';
   });
@@ -554,7 +572,7 @@ function commitScore(input) {
   if (attached) delete state.drafts[key];
   undoStacks.delete(key);
   controlTarget = crypto.randomUUID();
-  persist(attached?.editing ? 'Score updated' : 'Result saved');
+  persist(attached?.editing ? 'Score updated' : 'Result saved', Boolean(event));
   const following = input.advance && event && nextMatch(event, deskField);
   if (following) openMatch(event, following);
   else if (attached) backContext();
@@ -647,8 +665,7 @@ async function createDemo() {
       match.results.push({ card, at: Date.now() - (2 - index) * 60000, calls: {}, note: 'Sample result' });
     });
     event.demo = true;
-    try { await cloud.createCompetition(event, state.events.length); } catch (error) { notify(error.message); return; }
-    state.events.push(event);
+    try { await cloud.createCompetition(event); } catch (error) { notify(error.message); return; }
   }
   state.active = event.id;
   eventTab = 'schedule';
@@ -718,8 +735,7 @@ function importEvent() {
     try { event = readBackup(await file.text()); }
     catch { throw new Error('Choose a valid FieldDesk event backup.'); }
     event.id = uid();
-    await cloud.createCompetition(event, state.events.length);
-    state.events.push(event);
+    await cloud.createCompetition(event);
     state.active = event.id;
     eventTab = 'schedule';
     persist('Event imported');
@@ -738,12 +754,13 @@ function hideModal() { if (modal.open) modal.close(); }
 
 function deviceMenu() {
   const choices = [
-    ['Scoreboard', 'share-display', 'display', 'Show live scores and the timer on a phone, TV, or projector.'],
-    ['Phone controllers', 'pair-phone', 'phone', 'Let up to four scorekeepers enter scores and run the clock.'],
-    ['Stats and up next', 'share-participants', 'flag', 'Give teams a read-only link for standings, results, and upcoming matches.'],
+    ['Connect a scoring phone', 'pair-phone', 'phone', 'Enter scores and run the clock from another device.'],
+    ['Share the scoreboard', 'share-display', 'display', 'Show live scores and the clock on a separate screen.'],
   ];
-  dialog('Phones and screens', `<ul class="device-choices">${choices.map(([label, action, glyph, text]) =>
-    `<li>${button(label, action, glyph, 'tinted')}<p>${text}</p></li>`).join('')}</ul>`);
+  if (workPage === 'event' && activeEvent()) choices.push(['Share schedule and standings', 'share-participants', 'flag', 'Give teams a link to follow the competition.']);
+  dialog('Devices', `<ul class="device-choices">${choices.map(([label, action, glyph, text]) =>
+    `<li><div>${button(label, action, glyph, 'tinted')}<p>${text}</p></div></li>`).join('')}</ul>
+    <a class="button ghost local-display-link" href="/?display=1" target="_blank" rel="noopener" data-display-link>Open scoreboard on this device ${icon('external')}</a>`);
 }
 
 function qualificationForm(event, id) {
@@ -792,7 +809,7 @@ function controlClock() {
 
 async function connectPhone() {
   hideModal();
-  const trigger = $('#topbar [data-action="pair-phone"]');
+  const trigger = $('#topbar [data-action="share-devices"]');
   if (trigger?.disabled) return;
   clock.setSound(state.sound);
   if (trigger) trigger.disabled = true;
@@ -811,7 +828,7 @@ async function connectPhone() {
 
 async function shareDisplays() {
   hideModal();
-  const trigger = $('#topbar [data-action="share-display"]');
+  const trigger = $('#topbar [data-action="share-devices"]');
   if (trigger?.disabled) return;
   if (trigger) trigger.disabled = true;
   clock.setSound(state.sound);
@@ -890,13 +907,13 @@ function bulkTeams() {
 }
 
 const handlers = {
-  page: data => go(data.value),
+  page: data => go(data.value, true, { competition: data.competition }),
   game: data => {
     if (state.game === data.value || !GAMES[data.value] || context) return;
     state.game = data.value;
     controlTarget = crypto.randomUUID();
     clock.reset(gameKey(), modeKey(), false);
-    persist();
+    persist(undefined, false);
     render({ preserve: true });
   },
   mode: data => {
@@ -904,7 +921,7 @@ const handlers = {
     state.mode = data.value;
     controlTarget = crypto.randomUUID();
     clock.reset(gameKey(), modeKey(), false);
-    persist();
+    persist(undefined, false);
     render({ preserve: true });
   },
   step: data => changeCard(data.key, scorecard().values[data.key] + Number(data.step)),
@@ -945,7 +962,7 @@ const handlers = {
     rememberScore(scorecard());
     state.drafts[draftKey()] = blankCard(gameKey(), modeKey());
     clock.reset(gameKey(), modeKey(), false);
-    persist('Scorecard reset');
+    persist('Scorecard reset', false);
     render();
   }, 'Reset card'),
   'timer-main': controlClock,
@@ -957,10 +974,10 @@ const handlers = {
     element.innerHTML = icon(state.sound ? 'volume' : 'muted');
     element.title = state.sound ? 'Mute timer' : 'Unmute timer';
     element.setAttribute('aria-label', element.title);
-    persist();
+    persist(undefined, false);
   },
   'back-context': backContext,
-  'new-event': () => eventForm(),
+  'new-event': () => { if (page !== 'account' || canLeaveScore()) eventForm(); },
   'demo-event': createDemo,
   'event-settings': () => eventForm(activeEvent()),
   'event-tab': data => {
@@ -981,17 +998,6 @@ const handlers = {
       render();
     }, 'Remove team');
   },
-  'delete-event': () => {
-    const event = activeEvent();
-    dialog(`Delete ${event.name}?`, '<p>This will permanently remove this competition and all of its saved results from this browser.</p>', () => {
-      state.events = state.events.filter(entry => entry.id !== event.id);
-      for (const key of Object.keys(state.drafts)) if (key.includes(`:${event.id}:`)) delete state.drafts[key];
-      state.active = state.events.at(-1)?.id ?? null;
-      eventTab = 'schedule';
-      persist('Event deleted');
-      render();
-    }, 'Delete event');
-  },
   'check-in': data => {
     const team = rosterTeam(activeEvent(), data.id);
     setTeamStatus(team, 'checked', !team?.checked);
@@ -1009,16 +1015,6 @@ const handlers = {
   },
   'new-custom-match': () => qualificationForm(activeEvent()),
   'edit-custom-match': data => qualificationForm(activeEvent(), data.id),
-  'move-qualification': data => {
-    const event = activeEvent();
-    const offset = Number(data.value);
-    if (!event || ![-1, 1].includes(offset)) return;
-    try { moveQualification(event, data.id, offset); }
-    catch (error) { notify(error.message); return; }
-    controlTarget = crypto.randomUUID();
-    persist('Match order updated');
-    render({ preserve: true });
-  },
   'open-match': data => openMatch(activeEvent(), byId(activeEvent().matches, data.id), data.edit === 'true'),
   'match-details': data => {
     const event = activeEvent();
@@ -1063,34 +1059,90 @@ const handlers = {
   'close-modal': hideModal,
 };
 
+function refreshCloud() {
+  if (!cloud) return;
+  const view = cloud.info();
+  const link = $('#topbar [data-account-link]');
+  const label = view.user ? 'Account' : 'Sign in';
+  if (link && link.textContent !== label) link.textContent = label;
+  const sync = root.querySelector('[data-event-sync]');
+  if (sync) {
+    const issue = view.items.find(item => item.event.id === activeEvent()?.id)?.issue;
+    const status = issue?.text ?? view.status;
+    if (sync.textContent !== status) sync.textContent = status;
+    root.querySelector('[data-sync-review]').hidden = !issue;
+  }
+  if (page === 'account') account?.refresh();
+}
+
+function renderAccount() {
+  if (account) { account.render(); return; }
+  root.innerHTML = '<p role="status">Loading Account…</p>';
+  accountModule ??= import('./account.mjs').then(({ accountPage }) => {
+    account = accountPage(root, { cloud, openCompetition, currentCompetition: activeEvent, canLeaveScore });
+    if (page === 'account') account.render();
+  }).catch(() => {
+    accountModule = undefined;
+    if (page === 'account') root.innerHTML = '<p role="alert">Account could not load. Reload this page to try again.</p>';
+  });
+}
+
+function canLeaveScore() {
+  if (!context && !['countdown', 'running', 'paused', 'break'].includes(clock.status)) return true;
+  notify('Finish the current scorecard first.');
+  return false;
+}
+
+function openCompetition(id) {
+  if (!canLeaveScore() || !byId(state.events, id)) return;
+  state.active = id;
+  deskField = 0;
+  eventTab = 'desk';
+  persist(undefined, false);
+  go('event');
+}
+
 function startApp() {
-  cloud = cloudFeatures({ getEvent: activeEvent, getEvents: () => state.events, notify, canRemoveEvent(id) {
-    if (context?.eventId === id) throw new Error('Finish scoring this competition before deleting it.');
-  }, removeEvent(id) {
-    state.events = state.events.filter(event => event.id !== id);
-    if (state.active === id) state.active = state.events.at(-1)?.id ?? null;
-    for (const key of Object.keys(state.drafts)) if (key.includes(`:${id}:`)) delete state.drafts[key];
-    openingCloud = true; try { persist(); } finally { openingCloud = false; }
-    render();
-  }, accountChanged: () => { $('#topbar').innerHTML = statusBar(); }, restoreEvent(event) {
-    if (context || ['countdown', 'running', 'paused', 'break'].includes(clock.status)) {
-      throw new Error('Finish scoring before opening a cloud event.');
+  cloud = cloudFeatures({
+    workspace: () => state,
+    useWorkspace(uid) {
+      workspaceUid = uid;
+      state = uid ? accountWorkspace(uid) : loadState();
+      context = null;
+      undoStacks.clear();
+      controlTarget = crypto.randomUUID();
+      awardsEvent = undefined;
+      deskField = 0;
+      clock.reset(state.game, state.mode, false);
+      clock.setSound(state.sound);
+      if (modal.open) modal.close();
+      render();
+    },
+    canReplace: id => context?.eventId !== id && !(modal.open && activeEvent()?.id === id),
+    commit(eventsChanged) {
+      persist(undefined, false);
+      if (eventsChanged && (page === 'event' || page === 'history')) render({ preserve: true });
+      else {
+        refreshCloud();
+        if (eventsChanged) {
+          relayDisplay(true);
+          participantShare.refresh();
+          if (phoneHost.room) phoneHost.setCompetition(phoneCompetition());
+        }
+      }
+    },
+    refresh: refreshCloud,
+  });
+  let adminModule;
+  async function openAdmin() {
+    try {
+      adminModule ??= import('./admin.mjs').then(({ adminPanel }) => adminPanel($('#cloud-modal'), cloud.connect));
+      await (await adminModule)();
+    } catch {
+      adminModule = undefined;
+      notify('Admin panel could not load. Try again.');
     }
-    const local = byId(state.events, event.id);
-    if (local && JSON.stringify(local) !== JSON.stringify(event)) {
-      if (!window.confirm('Replace the copy of this event on this device with the cloud version?')) return false;
-      for (const key of Object.keys(state.drafts)) if (key.includes(`:${event.id}:`)) delete state.drafts[key];
-    }
-    if (local) state.events[state.events.indexOf(local)] = event;
-    else state.events.push(event);
-    state.active = event.id;
-    deskField = 0;
-    eventTab = 'desk';
-    openingCloud = true;
-    try { persist('Cloud event opened'); } finally { openingCloud = false; }
-    go('event');
-    return true;
-  } });
+  }
   const prompt = $('#github-star');
   const starPromptKey = 'fielddesk-github-star-dismissed';
   function hideStarPrompt() {
@@ -1107,7 +1159,7 @@ function startApp() {
   updateCountdown = countdownView(() => {
     if (clock.status === 'countdown') controlClock();
   });
-  modal.addEventListener('close', () => phoneHost.wake());
+  modal.addEventListener('close', () => { phoneHost.wake(); cloud.wake(0); });
   let brandClicks = 0;
   let brandTimer;
   document.addEventListener('click', event => {
@@ -1115,12 +1167,13 @@ function startApp() {
     clearTimeout(brandTimer);
     if (target?.dataset.action === 'brand' && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      if (++brandClicks === 3) { brandClicks = 0; void cloud.open(true); }
+      if (++brandClicks === 3) { brandClicks = 0; void openAdmin(); }
       else brandTimer = setTimeout(() => { brandClicks = 0; handlers.page({ value: 'score' }); }, 500);
       return;
     }
     brandClicks = 0;
-    if (target?.dataset.action === 'cloud-events') { void cloud.open(); return; }
+    if (target?.matches('.competition-menu button, .competition-menu a')) target.closest('details').open = false;
+    if (target?.tagName === 'A' && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     if (target && handlers[target.dataset.action]) {
       event.preventDefault();
       handlers[target.dataset.action](target.dataset);
@@ -1145,7 +1198,7 @@ function startApp() {
       state.active = input.value;
       eventTab = 'desk';
       deskField = 0;
-      persist();
+      persist(undefined, false);
       render();
       root.querySelector('[data-event-select]')?.focus({ preventScroll: true });
     }
@@ -1166,20 +1219,24 @@ function startApp() {
     event.preventDefault();
     changeCard(key, scorecard().values[key] + (event.key === 'ArrowUp' ? 1 : -1));
   });
-  addEventListener('hashchange', () => {
-    const hash = location.hash.slice(1);
-    if (NAV[hash] && page !== hash) go(hash);
-  });
+  const restoreRoute = () => {
+    if (route() !== page) go(route(), true, { push: false });
+    else if (page === 'account') account?.refresh();
+  };
+  addEventListener('hashchange', restoreRoute);
+  addEventListener('popstate', restoreRoute);
   addEventListener('storage', event => {
-    if (isWorkspaceUpdate(event) && !modal.open && !context && page !== 'score') {
+    if (!workspaceUid && isWorkspaceUpdate(event) && !modal.open && !context && page !== 'score') {
       state = loadState();
       render();
     }
   });
   storageReady = saveState(state);
-  if (!openingCloud) cloud?.changed(activeEvent());
   clock.reset(gameKey(), modeKey(), false);
+  document.title = page === 'account' ? 'Account · FieldDesk' : 'FieldDesk';
   render();
+  void cloud.start();
+
 }
 
 if (new URLSearchParams(location.search).has('controller')) startPhoneController(root);

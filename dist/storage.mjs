@@ -3,29 +3,65 @@ import { CALLS } from './event.mjs';
 import { validTimeline } from './score-timeline.mjs';
 
 const STORE = 'fielddesk-2026-v1';
+const GUEST = `${STORE}:guest`;
+const LEGACY_OWNER = 'fielddesk-cloud-local-owner';
+const workspaceKey = uid => uid ? `${STORE}:${uid}` : GUEST;
 export const FIELD_DISPLAY = 'fielddesk-field-display-v1';
-export const freshState = () => ({ game: 'engage', mode: 'alliance', active: null, events: [], history: [], drafts: {}, practiceTeams: {}, sound: true });
+export const freshState = () => ({ game: 'engage', mode: 'alliance', active: null, events: [], history: [], drafts: {}, practiceTeams: {}, sound: true, cloud: {} });
 
-export function loadState() {
+function stored(key) {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE));
-    if (saved && Array.isArray(saved.events) && Array.isArray(saved.history) && saved.drafts) {
-      return { ...freshState(), ...saved };
-    }
-  } catch {
-    return freshState();
-  }
-  return freshState();
+    return JSON.parse(localStorage.getItem(key));
+  } catch { return null; }
 }
 
-export function saveState(state) {
+function savedWorkspace(key) {
+  const saved = stored(key);
+  if (Array.isArray(saved?.events) && Array.isArray(saved.history) && saved.drafts) return { ...freshState(), ...saved };
+}
+
+function legacyOwner() {
+  try { return localStorage.getItem(LEGACY_OWNER); } catch { return null; }
+}
+
+export function loadState(uid = '') {
+  return savedWorkspace(workspaceKey(uid)) ?? (!uid && !legacyOwner() ? savedWorkspace(STORE) : undefined) ?? freshState();
+}
+
+export function accountWorkspace(uid) {
+  const saved = savedWorkspace(workspaceKey(uid));
+  if (saved) return saved;
+  const previousOwner = legacyOwner();
+  const legacy = savedWorkspace(STORE);
+  const guest = savedWorkspace(GUEST);
+  const migrateLegacy = legacy && (previousOwner === uid || (!previousOwner && !guest));
+  const state = (migrateLegacy && legacy) || guest || freshState();
+  if (migrateLegacy && previousOwner === uid) {
+    const paths = stored('fielddesk-cloud-bindings-v1') ?? {};
+    const revisions = stored('fielddesk-cloud-revisions-v1') ?? {};
+    for (const { id } of state.events) {
+      const path = paths[`${uid}:${id}`] ?? `fielddeskUsers/${uid}/events/${id}`;
+      if (Number.isInteger(revisions[path])) state.cloud[id] = { path, revision: revisions[path] };
+    }
+  }
+  if (saveState(state, uid)) {
+    try {
+      if (migrateLegacy || !previousOwner) localStorage.removeItem(STORE);
+      if (migrateLegacy && previousOwner === uid) localStorage.removeItem(LEGACY_OWNER);
+      if (state === guest) localStorage.removeItem(GUEST);
+    } catch { /* The scoped copy already exists. */ }
+  }
+  return state;
+}
+
+export function saveState(state, uid = '') {
   try {
-    localStorage.setItem(STORE, JSON.stringify(state));
+    localStorage.setItem(workspaceKey(uid), JSON.stringify(state));
     return true;
   } catch { return false; }
 }
 
-export const isWorkspaceUpdate = event => event.key === STORE;
+export const isWorkspaceUpdate = event => event.key === GUEST;
 
 const idOK = id => typeof id === 'string' && /^[\da-f-]{36}$/i.test(id);
 const textOK = (value, size) => typeof value === 'string' && value.length <= size;

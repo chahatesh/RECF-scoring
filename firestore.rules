@@ -129,6 +129,16 @@ service cloud.firestore {
     // Codes grant the ability to request access, never direct access to event data.
     match /fielddeskInvitations/{code} {
       function owner() { return verified() && request.auth.uid == resource.data.owner; }
+      function invitationPath() { return /databases/$(database)/documents/fielddeskInvitations/$(code); }
+      function closedPath() { return /databases/$(database)/documents/fielddeskInvitations/$(code)/status/closed; }
+      function invitation() { return get(invitationPath()); }
+      function inviteOwner() {
+        return verified() && exists(invitationPath()) && invitation().data.owner == request.auth.uid;
+      }
+      function liveInvitation() {
+        return exists(invitationPath())
+          && exists(/databases/$(database)/documents/fielddeskUsers/$(invitation().data.owner)/events/$(invitation().data.eventId));
+      }
       function validInvite() {
         let next = request.resource.data;
         return (code.matches('^[0-9A-HJKMNP-TV-Z]{12}$') || code.matches('^[a-f0-9]{32}$'))
@@ -143,24 +153,48 @@ service cloud.firestore {
       }
       allow get: if owner() || (verified() && code.matches('^[a-f0-9]{32}$'));
       allow list: if owner() && request.query.limit <= 100;
-      allow create: if verified() && validInvite();
+      allow create: if verified() && validInvite() && !exists(closedPath());
       allow delete: if owner();
+
+      // Keep a status marker so an open join page learns when the invite closes.
+      match /status/closed {
+        allow get: if verified();
+        allow create: if inviteOwner() && !existsAfter(invitationPath())
+          && request.resource.data.keys().hasOnly(['closedAt']) && request.resource.data.closedAt == request.time;
+      }
+
       match /requests/{uid} {
-        function invitation() { return get(/databases/$(database)/documents/fielddeskInvitations/$(code)); }
-        function inviteOwner() { return verified() && invitation().data.owner == request.auth.uid; }
         function validRequest() {
           let next = request.resource.data;
           return next.keys().hasAll(['email', 'createdAt']) && next.keys().hasOnly(['email', 'createdAt'])
             && next.email is string && next.email.size() > 3 && next.email.size() <= 254
             && next.email == request.auth.token.email && next.createdAt == request.time;
         }
-        allow get: if verified() && (request.auth.uid == uid || inviteOwner());
+        allow get: if inviteOwner() || (verified() && request.auth.uid == uid && liveInvitation());
         allow list: if inviteOwner() && request.query.limit <= 100;
         allow create: if verified() && request.auth.uid == uid && validRequest()
-          && exists(/databases/$(database)/documents/fielddeskInvitations/$(code))
-          && exists(/databases/$(database)/documents/fielddeskUsers/$(invitation().data.owner)/events/$(invitation().data.eventId))
+          && liveInvitation()
+          && !exists(/databases/$(database)/documents/fielddeskInvitations/$(code)/decisions/$(uid))
           && invitation().data.owner != request.auth.uid;
         allow delete: if verified() && (request.auth.uid == uid || inviteOwner());
+      }
+
+      // An owner resolves a request and writes its result in the same transaction.
+      match /decisions/{uid} {
+        function pendingPath() { return /databases/$(database)/documents/fielddeskInvitations/$(code)/requests/$(uid); }
+        function validDecision() {
+          let data = request.resource.data;
+          let eventId = invitation().data.eventId;
+          let shared = /databases/$(database)/documents/fielddeskCollaborations/$(eventId);
+          return data.keys().hasAll(['status', 'eventId', 'decidedAt'])
+            && data.keys().hasOnly(['status', 'eventId', 'decidedAt']) && data.decidedAt == request.time
+            && ((data.status == 'declined' && data.eventId == null)
+              || (data.status == 'approved' && data.eventId == eventId
+                && getAfter(shared).data.owner == request.auth.uid
+                && get(pendingPath()).data.email in getAfter(shared).data.members));
+        }
+        allow get: if verified() && request.auth.uid == uid;
+        allow create: if inviteOwner() && exists(pendingPath()) && !existsAfter(pendingPath()) && validDecision();
       }
     }
 

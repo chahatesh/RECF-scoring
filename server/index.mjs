@@ -12,9 +12,11 @@ const mime = {
   '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 };
 
-const documents = new Map([['/', '/index.html'], ['/account', '/index.html'], ['/help', '/help.html'], ['/terms', '/terms.html'],
+const documents = new Map([['/', '/index.html'], ['/account', '/index.html'], ['/join', '/index.html'], ['/help', '/help.html'], ['/terms', '/terms.html'],
   ['/privacy', '/privacy.html'], ['/participants', '/participants.html']]);
 const staticFile = /^\/(?:[a-z0-9-]+\.(?:html|mjs|css)|assets\/[a-z0-9-]+\.(?:webp|svg|jpg|png|woff2|txt))$/;
+const qrPath = '/qrcode-2-0-4.mjs';
+const qrFile = fileURLToPath(new URL('../node_modules/qrcode-generator/dist/qrcode.mjs', import.meta.url));
 
 export function siteServer(options = {}) {
   const env = options.env ?? process.env;
@@ -36,12 +38,12 @@ export function siteServer(options = {}) {
         res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Page not found');
         return;
       }
-      const data = await readFile(join(directory, requested.slice(1)));
+      const data = await readFile(requested === qrPath ? qrFile : join(directory, requested.slice(1)));
       res.writeHead(200, {
         'Content-Type': mime[extname(requested)], 'X-Content-Type-Options': 'nosniff',
         'Content-Length': data.length,
         'Referrer-Policy': 'strict-origin-when-cross-origin',
-        'Cache-Control': requested.startsWith('/assets/') ? 'public, max-age=3600' : 'no-cache',
+        'Cache-Control': requested === qrPath || requested.startsWith('/assets/') ? 'public, max-age=3600' : 'no-cache',
         'Content-Security-Policy': firebase.policy,
       });
       res.end(req.method === 'HEAD' ? undefined : data);

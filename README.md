@@ -26,7 +26,7 @@ npm start
 
 Open **Account** from the top bar. After sign-in, competition rosters, schedules, and saved results sync automatically across your devices. Edits made offline sync when you reconnect. If two devices edit the same copy before syncing, use **Manage** to back up your local changes and load the cloud copy. Regular accounts can own three competitions. Competitions shared with you do not use a space.
 
-To share a competition, select **Share editing** on its match desk, then **Create join code**. The other person enters the code under **Account → Join with a code**. Approve their request in **Manage** before they can open the competition under **Shared with you**. The owner can disable a code or remove an editor.
+To share a competition, select **Invite editors** on its match desk. Copy the invite link or have your collaborator scan the QR code. They can also enter the code under **Account → Join a competition**. After they sign in and request access, select **Approve** in **Manage**. They can then open the competition from the invite page or **Shared with you**. The owner can disable the invite or remove an editor later.
 
 Click the FieldDesk logo three times in quick succession, then sign in with your admin account email and password to see daily and seven-day visits. Google sign-in works for cloud events. Admin statistics require a fresh password sign-in.
 

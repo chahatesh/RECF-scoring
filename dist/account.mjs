@@ -1,108 +1,12 @@
 import { authForm, cloudError } from './cloud.mjs';
 import { download } from './storage.mjs';
 import { escapeHTML as text } from './ui.mjs';
+import { displayCode, invitationTools, inviteCode, inviteLink } from './invitations.mjs';
 
-const codeAlphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const displayCode = code => code.length === 12 ? code.match(/.{4}/g).join('-') : code;
 const control = (label, action, id = '', style = '') =>
   `<button type="button" class="button ${style}" data-account-action="${action}" data-id="${text(id)}">${text(label)}</button>`;
 
-function invitationTools(cloud) {
-  const setup = () => {
-    const { user } = cloud.session();
-    const { db, events } = cloud.sdk();
-    return { user, db, events, invitations: db.collection(events, 'fielddeskInvitations') };
-  };
-
-  async function requestAccess(input) {
-    const code = input.trim().replace(/[\s-]/g, '').toUpperCase();
-    const legacy = /^[A-F0-9]{32}$/.test(code);
-    if (!legacy && !/^[0-9A-HJKMNP-TV-Z]{12}$/.test(code)) throw new Error('Enter the competition code.');
-    const { user, db, invitations } = setup();
-    const invite = db.doc(invitations, legacy ? code.toLowerCase() : code);
-    const request = db.doc(invite, 'requests', user.uid);
-    if ((await db.getDocFromServer(request)).exists()) return;
-    try { await db.setDoc(request, { email: user.email, createdAt: db.serverTimestamp() }); }
-    catch (error) {
-      if (error.code === 'permission-denied') throw new Error('This code is invalid or has been disabled.');
-      throw error;
-    }
-  }
-
-  function listen(eventId, send, fail) {
-    const { user, db, invitations } = setup();
-    const query = db.query(invitations, db.where('owner', '==', user.uid), db.where('eventId', '==', eventId), db.limit(100));
-    let requests = [];
-    const stop = db.onSnapshot(query, snapshot => {
-      requests.forEach(unsubscribe => unsubscribe());
-      const codes = snapshot.docs;
-      const waiting = new Map();
-      const publish = () => send({ codes, requests: [...waiting.values()].flat() });
-      requests = codes.map(code => db.onSnapshot(db.query(db.collection(code.ref, 'requests'), db.limit(100)), pending => {
-        waiting.set(code.id, pending.docs);
-        publish();
-      }, fail));
-      publish();
-    }, fail);
-    return () => { stop(); requests.forEach(unsubscribe => unsubscribe()); };
-  }
-
-  async function createCode(eventId) {
-    const { user, db, invitations } = setup();
-    const code = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => codeAlphabet[byte & 31]).join('');
-    await db.setDoc(db.doc(invitations, code), { owner: user.uid, eventId, createdAt: db.serverTimestamp() });
-  }
-
-  async function decide(eventId, request, approved) {
-    const { user, db, events } = setup();
-    if (!approved) { await db.deleteDoc(request.ref); return; }
-    await db.runTransaction(events, async tx => {
-      const own = db.doc(events, 'fielddeskUsers', user.uid, 'events', eventId);
-      const shared = db.doc(events, 'fielddeskCollaborations', eventId);
-      const [invitation, pending, previous, original] = await Promise.all([
-        tx.get(request.ref.parent.parent), tx.get(request.ref), tx.get(shared), tx.get(own),
-      ]);
-      if (invitation.get('owner') !== user.uid || invitation.get('eventId') !== eventId || !pending.exists()) {
-        throw new Error('This request is no longer pending.');
-      }
-      const email = pending.get('email');
-      if (previous.exists()) {
-        if (previous.get('owner') !== user.uid) throw new Error('Only the competition owner can approve requests.');
-        const members = previous.get('members');
-        if (!members.includes(email)) {
-          if (members.length >= 10) throw new Error('This competition already has nine collaborators.');
-          tx.update(shared, { members: [...members, email], revision: previous.get('revision') + 1, updatedAt: db.serverTimestamp() });
-        }
-      } else {
-        if (!original.exists()) throw new Error('Wait for the competition to finish syncing before approving.');
-        tx.set(shared, { ...original.data(), owner: user.uid, members: [user.email, email], revision: 1, updatedAt: db.serverTimestamp() });
-      }
-      tx.delete(request.ref);
-    });
-  }
-
-  async function removeEditor(eventId, email) {
-    const { user, db, events } = setup();
-    const ref = db.doc(events, 'fielddeskCollaborations', eventId);
-    await db.runTransaction(events, async tx => {
-      const current = await tx.get(ref);
-      if (current.get('owner') !== user.uid) throw new Error('Only the owner can remove access.');
-      const members = current.get('members');
-      tx.update(ref, { members: members.filter(member => member !== email), revision: current.get('revision') + 1, updatedAt: db.serverTimestamp() });
-    });
-  }
-
-  async function disableCodes(codes) {
-    const { db, events } = setup();
-    const batch = db.writeBatch(events);
-    for (const code of codes) batch.delete(code.ref);
-    await batch.commit();
-  }
-
-  return { requestAccess, listen, createCode, decide, removeEditor, disableCodes };
-}
-
-export function accountPage(root, { cloud, openCompetition, currentCompetition, canLeaveScore }) {
+export function accountPage(root, { cloud, openCompetition, openJoin, currentCompetition, canLeaveScore }) {
   const invitations = invitationTools(cloud);
   let mode;
   let managed;
@@ -110,6 +14,16 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
   let watching;
   let stopWatching;
   let working = false;
+  let loginMode = 'signin';
+  let authEmail = '';
+  let autoInvite;
+  let joinKey;
+  let joinStatus;
+  let stopJoin;
+  let qrModule;
+  let qrImage;
+  let lastVerificationCheck = 0;
+  const joining = () => location.pathname.replace(/\/$/, '') === '/join';
 
   const panel = () => root.querySelector('.account-page');
   const find = selector => panel()?.querySelector(selector);
@@ -134,15 +48,29 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
     }
   }
 
-  function stop() {
+  function stopSharing() {
     stopWatching?.();
     stopWatching = undefined;
     watching = undefined;
     management = undefined;
   }
 
+  function stopJoining() {
+    stopJoin?.();
+    stopJoin = undefined;
+    joinKey = undefined;
+    joinStatus = undefined;
+  }
+
+  function stop() {
+    stopSharing();
+    stopJoining();
+    autoInvite = undefined;
+  }
+
   function manage(id) {
-    stop();
+    stopSharing();
+    autoInvite = undefined;
     managed = managed === id ? null : id;
     render();
     if (managed) find('[data-account-tools]')?.querySelector('h3')?.focus();
@@ -181,7 +109,7 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
     const own = cloudSession?.own?.find(doc => doc.id === id);
     const shared = cloudSession?.shares?.find(doc => doc.id === id && doc.get('owner') === view.user?.uid);
     if (own && view.verified && watching !== id) {
-      stop();
+      stopSharing();
       watching = id;
       stopWatching = invitations.listen(id, data => { management = data; render(); }, error => {
         management = { error: cloudError(error) };
@@ -192,13 +120,25 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
     const code = management?.codes?.[0];
     const codes = management?.codes ?? [];
     const requests = management?.requests ?? [];
-    const codePanel = !own || !view.verified ? '' : `<div class="account-share">
-      <p class="account-note">Give someone a code, then approve their request here.</p>
+    if (own && view.verified && autoInvite === id && management?.codes && !working) {
+      autoInvite = undefined;
+      if (!code) queueMicrotask(() => { if (managed === id && panel()) void perform(() => invitations.createCode(id)); });
+    }
+    const link = code && inviteLink(code.id, location.origin);
+    const codePanel = !view.verified ? '<p class="account-note">Sign in and verify your email to invite editors.</p>'
+      : !own ? '<p class="account-note">This competition needs to sync before you can invite editors.</p>'
+        : `<div class="account-share">
       ${management?.error ? `<p class="form-error">${text(management.error)}</p>`
-    : !management ? '<p class="account-note">Loading sharing controls…</p>'
-      : code ? `<div class="account-code"><code>${text(displayCode(code.id))}</code>${control('Copy code', 'copy')}</div>
-        ${control(codes.length > 1 ? 'Disable codes' : 'Disable code', 'disable-code', '', 'ghost')}`
-        : control('Create join code', 'create-code', '', 'tinted')}
+        : !management ? '<p class="account-note">Loading sharing controls…</p>'
+          : code ? `<div class="invite-share">
+            <img data-invite-qr="${text(link)}" width="156" height="156" alt="Scan to open the competition invite" hidden>
+            <div class="invite-share-details"><p>Send the link or have someone scan the QR code. Their request will appear here.</p>
+            ${control('Copy invite link', 'copy-link', '', 'primary')}
+            <input class="invite-link-input" data-invite-link readonly aria-label="Competition invite link" value="${text(link)}" hidden>
+            <p class="account-note">Code <code>${text(displayCode(code.id))}</code></p>
+            ${control('Disable invite', 'disable-code', '', 'ghost')}</div></div>`
+          : `<p class="account-note">Anyone you invite can request to edit this competition.</p>
+          ${control('Create invite', 'create-code', '', 'primary')}`}
       ${requests.length ? `<h4>Join requests</h4><ul class="account-people">${requests.map(request =>
         `<li><span>${text(request.get('email'))}</span><div class="actions">
           ${control('Approve', 'approve', request.ref.path, 'tinted')}${control('Decline', 'decline', request.ref.path, 'ghost')}</div></li>`).join('')}</ul>` : ''}
@@ -217,55 +157,129 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
       </div>`;
   }
 
+  function renderAuth() {
+    const region = find('[data-account-auth]');
+    if (!region) return;
+    const other = loginMode === 'signin' ? `${control('Create an account', 'auth-mode', 'create', 'ghost')}
+      ${control('Forgot password?', 'auth-mode', 'reset', 'ghost')}` : control('Back to sign in', 'auth-mode', 'signin', 'ghost');
+    setMarkup('[data-account-auth]', `${loginMode === 'signin' ? `${control('Continue with Google', 'google', '', 'primary')}
+      <h2 class="account-email-heading">Or sign in with email</h2>` : `<h2>${loginMode === 'create' ? 'Create your account' : 'Reset your password'}</h2>`}
+      ${authForm(loginMode)}<div class="actions auth-options">${other}</div>`);
+    const email = region.querySelector('[name="email"]');
+    if (email && authEmail && !email.value) email.value = authEmail;
+  }
+
+  function renderJoin(code, view) {
+    if (!view.verified || !code) { stopJoining(); return; }
+    const key = `${view.user.uid}:${code}`;
+    if (joinKey !== key) {
+      stopJoining();
+      joinKey = key;
+      stopJoin = invitations.watchRequest(code, result => {
+        if (joinKey !== key) return;
+        joinStatus = result;
+        renderIfMounted();
+      });
+    }
+    const competition = view.items.find(item => item.event.id === joinStatus?.eventId);
+    const statuses = {
+      new: `<p>The owner will review your request to edit this competition.</p>${control('Request access', 'join-request', code, 'primary')}`,
+      pending: '<h2>Waiting for approval</h2><p>The owner received your request. This page will update when they respond.</p>',
+      approved: `<h2>You’re approved</h2>${competition ? control('Open competition', 'open', competition.event.id, 'primary')
+        : '<p>Look for the competition under Shared with you in Account.</p>'}`,
+      declined: '<h2>Request declined</h2><p>Ask the competition owner if you still need access.</p>',
+      closed: '<h2>Invite unavailable</h2><p>Ask the competition owner for a new link.</p>',
+      unavailable: `<p>Could not check this invite. Check your connection and try again.</p>${control('Try again', 'retry-join', '', 'ghost')}`,
+    };
+    const offline = '<p>Connect to the internet to check this invite.</p>';
+    setMarkup('[data-join-status]', !navigator.onLine && joinStatus?.status !== 'approved' ? offline
+      : statuses[joinStatus?.status] ?? '<p>Checking invite…</p>');
+  }
+
+  function renderQR() {
+    const image = find('[data-invite-qr]');
+    if (!image || image.src) return;
+    const link = image.dataset.inviteQr;
+    qrModule ??= import('/qrcode-2-0-4.mjs');
+    void qrModule.then(({ default: qrcode }) => {
+      if (!image.isConnected) return;
+      if (qrImage?.link !== link) {
+        const qr = qrcode(0, 'M');
+        qr.addData(link);
+        qr.make();
+        qrImage = { link, src: qr.createDataURL(5, 20) };
+      }
+      image.src = qrImage.src;
+      image.hidden = false;
+    }).catch(() => { qrModule = undefined; });
+  }
+
   function render() {
     const view = cloud.info();
+    const isJoin = joining();
+    const code = isJoin ? inviteCode(location.hash.slice(1)) : '';
     const next = view.user ? (view.verified ? 'signed-in' : 'verify') : view.starting ? 'loading' : view.available ? 'guest' : 'unavailable';
-    if (!panel() || mode !== next || panel().dataset.user !== (view.user?.uid ?? '')
-      || panel().dataset.route !== location.search) {
-      stop();
+    const route = location.pathname + location.search + (isJoin ? location.hash : '');
+    if (!panel() || mode !== next || panel().dataset.user !== (view.user?.uid ?? '') || panel().dataset.route !== route
+      || panel().dataset.admin !== String(Boolean(view.admin))) {
+      stopSharing();
+      stopJoining();
       mode = next;
+      if (mode === 'guest') { loginMode = 'signin'; authEmail = ''; }
       managed = new URLSearchParams(location.search).get('competition');
-      root.innerHTML = `<div class="account-page" data-user="${text(view.user?.uid)}" data-route="${text(location.search)}">
-        ${view.user ? `<header class="account-heading"><div><h1>Your competitions</h1>
-          <p class="account-email">${text(view.user.email)}</p></div>
-          <p class="account-sync" data-account-sync role="status"></p></header>` :
-    `<header class="account-heading"><div><h1>Take your competitions with you</h1>
-      <p>Sign in free to save your teams, schedules, and scores on every device.</p></div></header>`}
-        ${next === 'loading' ? '<p class="account-note" role="status">Checking your sign-in…</p>' : ''}
-        ${next === 'guest' ? `<section class="account-login" aria-label="Sign in">
-          ${control('Continue with Google', 'google', '', 'primary')}
-          <details><summary>Use email and password</summary>${authForm()}</details>
-          <p class="account-note">Own up to three competitions. Shared competitions don’t use a space.</p>
-        </section>` : ''}
-        ${next === 'unavailable' ? `<p class="account-note">Sign-in is temporarily unavailable.</p>${control('Try again', 'restart', '', 'ghost')}` : ''}
-        ${next === 'verify' ? `<section class="account-login"><p>Verify your email to sync and share competitions.</p>
-          <div class="actions">${control('I verified my email', 'verify', '', 'primary')}${control('Resend link', 'resend', '', 'ghost')}</div></section>` : ''}
+      const title = isJoin ? 'Join a competition' : view.user ? 'Your competitions' : 'Sign in to FieldDesk';
+      const detail = isJoin ? (view.user ? view.user.email : 'Sign in to request editing access.')
+        : view.user ? view.user.email : 'Save your teams, schedules, and scores on every device for free.';
+      root.innerHTML = `<div class="account-page" data-user="${text(view.user?.uid)}" data-route="${text(route)}" data-admin="${Boolean(view.admin)}">
+        <header class="account-heading"><div><h1>${title}</h1><p class="account-email">${text(detail)}</p></div>
+          ${view.user && !isJoin ? '<p class="account-sync" data-account-sync role="status"></p>' : ''}</header>
         <p data-account-notice role="status" hidden></p>
-        <div class="account-layout">
-          <section class="account-library"><div class="account-library-head">
-            <div><h2>${view.verified ? 'Owned competitions' : 'On this device'}</h2>
-            ${view.verified ? '<p class="account-capacity" data-account-capacity></p>' : ''}</div><div data-account-create></div>
-          </div><section class="account-tools" data-account-tools hidden></section>
-          <div data-account-library></div>
-          <div class="account-joined" data-account-joined></div></section>
-          <aside class="account-side">${view.verified ? `
-            <details class="account-join"><summary>Join with a code</summary>
-              <form data-account-form="join"><label class="field">Competition code<input name="code" required maxlength="40" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX"></label>
-              <button type="submit" class="button primary">Request access</button></form></details>` : ''}
-            ${view.user ? control('Sign out', 'signout', '', 'ghost') : ''}
-            ${view.admin ? '<details class="account-join"><summary>Staff competitions</summary><div data-account-staff></div></details>' : ''}
-          </aside>
-        </div></div>`;
+        ${isJoin && !code ? '<p class="account-note">Open the full invite link or enter the code in Account.</p>'
+          : next === 'guest' ? '<section class="account-login" aria-label="Sign in" data-account-auth></section>'
+          : next === 'loading' ? '<p class="account-note" role="status">Checking your sign-in…</p>'
+          : next === 'unavailable' ? `<p class="account-note">Sign-in is temporarily unavailable.</p>${control('Try again', 'restart', '', 'ghost')}`
+          : next === 'verify' ? `<section class="account-login"><h2>Check your email</h2>
+            <p>Open the verification link and come back here.</p>
+            <div class="actions">${control('Check again', 'verify', '', 'primary')}${control('Resend email', 'resend', '', 'ghost')}</div></section>`
+          : isJoin ? '<section class="account-login" data-join-status aria-live="polite"></section>' : ''}
+        ${isJoin ? '<p class="join-back"><a href="/account" data-action="page" data-value="account">Go to Account</a></p>'
+          : `<div class="account-layout">
+            <section class="account-library"><div class="account-library-head">
+              <div><h2>${view.verified ? 'Owned competitions' : 'On this device'}</h2>
+              ${view.verified ? '<p class="account-capacity" data-account-capacity></p>' : ''}</div><div data-account-create></div>
+            </div><section class="account-tools" data-account-tools hidden></section>
+            <div data-account-library></div><div class="account-joined" data-account-joined></div></section>
+            <aside class="account-side">${view.verified ? `
+              <div data-account-retry hidden></div>
+              <details class="account-join"><summary>Join a competition</summary>
+                <form data-account-form="join"><label class="field">Invite link or code
+                <input name="code" required maxlength="180" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX"></label>
+                <button type="submit" class="button primary">Request access</button></form></details>` : ''}
+              ${view.user ? control('Sign out', 'signout', '', 'ghost') : ''}
+              ${view.admin ? '<details class="account-join"><summary>Staff competitions</summary><div data-account-staff></div></details>' : ''}
+            </aside>
+          </div>`}
+      </div>`;
     }
+    if (next === 'guest') renderAuth();
+    if (isJoin) { renderJoin(code, view); return; }
     const status = find('[data-account-sync]');
     if (status && status.textContent !== view.status) status.textContent = view.status;
+    const retry = find('[data-account-retry]');
+    if (retry) {
+      setMarkup('[data-account-retry]', view.canRetry ? control('Retry sync', 'retry') : '');
+      retry.hidden = !view.canRetry;
+    }
     library(view);
     const item = view.items.find(entry => entry.event.id === managed && (entry.kind === 'owned' || entry.issue));
     const tools = find('[data-account-tools]');
-    if (item) setMarkup('[data-account-tools]', sharing(item, view));
+    if (item) {
+      setMarkup('[data-account-tools]', sharing(item, view));
+      renderQR();
+    }
     tools.hidden = !item;
     find('.account-library').hidden = !view.user && !view.items.length;
-    if (!item && watching) stop();
+    if (!item && watching) stopSharing();
   }
 
   async function perform(task, button) {
@@ -281,6 +295,7 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
     finally {
       working = false;
       if (button) button.disabled = false;
+      renderIfMounted();
     }
   }
 
@@ -293,9 +308,10 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
     const data = new FormData(form, event.submitter);
     void perform(async () => {
       if (kind === 'auth') return cloud.signIn(data);
-      await invitations.requestAccess(String(data.get('code')));
-      form.reset();
-      return 'Request sent. The competition will appear here once the owner approves.';
+      const code = inviteCode(data.get('code'), location.origin);
+      if (!code) throw new Error('Enter a FieldDesk invite link or competition code.');
+      openJoin(code);
+      await invitations.requestAccess(code);
     }, event.submitter);
   });
 
@@ -305,9 +321,19 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
     const { accountAction: action, id } = button.dataset;
     if (action === 'open') { openCompetition(id); return; }
     if (action === 'manage') { manage(id); return; }
+    if (action === 'auth-mode') {
+      authEmail = find('[name="email"]')?.value ?? '';
+      loginMode = id;
+      announce('');
+      renderAuth();
+      find('[name="email"]')?.focus();
+      return;
+    }
     void perform(async () => {
       if (action === 'google') return cloud.signIn(new URLSearchParams('action=google'));
       if (action === 'restart') { await cloud.start(); return; }
+      if (action === 'join-request') { await invitations.requestAccess(id); return; }
+      if (action === 'retry-join') { stopJoining(); return; }
       if (action === 'verify' || action === 'resend') return cloud.verify(action === 'resend');
       if (action === 'signout') { if (canLeaveScore()) await cloud.signOut(); return; }
       if (action === 'open-staff') { if (canLeaveScore()) openCompetition(await cloud.openStaffCopy(id)); return; }
@@ -315,20 +341,20 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
         await cloud.saveStaffCopy(currentCompetition());
         return 'Saved to Staff competitions.';
       }
-      if (action === 'create-code') { await invitations.createCode(managed); return 'Join code created.'; }
-      if (action === 'copy') {
-        const code = find('.account-code code');
-        try { await navigator.clipboard.writeText(code.textContent); return 'Code copied.'; }
+      if (action === 'create-code') { await invitations.createCode(managed); return 'Invite created.'; }
+      if (action === 'copy-link') {
+        const input = find('[data-invite-link]');
+        try { await navigator.clipboard.writeText(input.value); return 'Invite link copied.'; }
         catch {
-          const selection = window.getSelection();
-          selection.selectAllChildren(code);
-          return 'Copy the selected code.';
+          input.hidden = false;
+          input.select();
+          return 'Copy the selected link.';
         }
       }
       if (action === 'disable-code') {
-        if (window.confirm('Disable these codes and their pending requests? Approved collaborators can still edit.')) {
+        if (window.confirm('Disable the invite and close pending requests? Approved collaborators can still edit.')) {
           await invitations.disableCodes(management.codes);
-          return 'Codes disabled.';
+          return 'Invite disabled.';
         }
         return;
       }
@@ -342,7 +368,7 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
         if (window.confirm(`Remove ${id} from this competition?`)) await invitations.removeEditor(managed, id);
         return;
       }
-      if (action === 'retry') { cloud.wake(0); return 'Retrying sync…'; }
+      if (action === 'retry') { cloud.retry(); return 'Retrying sync…'; }
       const item = cloud.info().items.find(entry => entry.event.id === id);
       if (!item) return;
       if (action === 'backup') {
@@ -358,5 +384,12 @@ export function accountPage(root, { cloud, openCompetition, currentCompetition, 
     }, button);
   });
 
-  return { render, stop, refresh: renderIfMounted };
+  function checkVerification() {
+    if (!panel() || mode !== 'verify' || document.hidden || working || Date.now() - lastVerificationCheck < 3000) return;
+    lastVerificationCheck = Date.now();
+    void cloud.verify(false, { quiet: true }).catch(() => {});
+  }
+  window.addEventListener('focus', checkVerification);
+  document.addEventListener('visibilitychange', checkVerification);
+  return { render, stop, refresh: renderIfMounted, prepareInvite(id) { autoInvite = id; renderIfMounted(); } };
 }

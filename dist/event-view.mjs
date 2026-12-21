@@ -48,7 +48,14 @@ function playoffSetup(event) {
 }
 
 function deskView(event, field) {
-  if (!event.matches.length) return scheduleView(event);
+  if (!event.matches.length) {
+    const minimum = minimumTeams(event.game);
+    const remaining = minimum - event.teams.length;
+    if (remaining > 0) return empty('teams', event.teams.length ? 'Add the rest of your teams' : 'Add your teams',
+      `Add at least ${minimum} teams to start the ${GAMES[event.game].name} schedule.`,
+      button('Add teams', 'bulk-teams', '', 'primary'));
+    return scheduleView(event);
+  }
   const match = nextMatch(event, field);
   const teams = match ? matchSlots(event, match) : null;
   const time = match ? slotTime(event, match) : '';
@@ -232,7 +239,7 @@ export function eventView(events, event, tab, field = 0, awards = false) {
   const title = `<header class="event-heading between"><div><h1>${escapeHTML(event.name)}</h1>
     <p class="event-meta">${escapeHTML(GAMES[event.game].name)} <span aria-hidden="true">·</span> <span data-event-sync role="status"></span>
       <a href="${manageURL}" data-action="page" data-value="account" data-competition="${escapeHTML(event.id)}" data-sync-review hidden>Review sync</a></p></div>
-    <div class="heading-actions"><a class="button ghost" href="${manageURL}" data-action="page" data-value="account" data-competition="${escapeHTML(event.id)}">Share editing</a>
+    <div class="heading-actions"><a class="button tinted" href="${manageURL}" data-action="page" data-value="account" data-competition="${escapeHTML(event.id)}" data-open-invite="true">Invite editors</a>
     <details class="competition-menu"><summary class="button">Options</summary><div>
       ${button('Competition settings', 'event-settings')}
       ${eventChampion(event) ? button(awards ? 'End awards' : 'Show awards', 'awards') : ''}

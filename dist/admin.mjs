@@ -134,7 +134,7 @@ export function adminPanel(dialog, connect) {
       if (!current(id)) return;
       if (!sdk) throw new Error('Firebase is unavailable.');
       const { auth, administrator } = sdk;
-      const body = show('Admin sign-in', authForm(true));
+      const body = show('Admin sign-in', authForm('admin'));
       onSubmit(body, async (data, feedback) => {
         const message = await handleAuth(auth, administrator, data);
         if (message) { feedback(message); return; }

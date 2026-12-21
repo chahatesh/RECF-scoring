@@ -878,12 +878,20 @@ dialog::backdrop { background: rgb(0 0 0 / 38%); }
 .account-join label, .account-login details { width: 100%; }
 .account-login { max-width: 35rem; padding: clamp(16px, 3vw, 32px); margin-bottom: 24px; background: var(--white); border-radius: 8px; }
 .account-login form { margin-top: 8px; }
+.account-login .account-email-heading { color: var(--muted); font: 600 .875rem/1.4 var(--body); margin-top: 8px; }
+.account-login .cloud-form { width: 100%; }
+.auth-options .button { padding-inline: 0; margin-right: 16px; text-align: left; }
+.join-back { margin-top: 16px; }
+.invite-share { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 24px; }
+.invite-share img { display: block; flex: none; border-radius: 6px; background: white; }
+.invite-share-details { flex: 1 1 200px; min-width: 0; }
+.invite-share-details .button { margin-block: 8px 4px; }
+.invite-share-details code { color: var(--ink); font-weight: 700; }
+.invite-link-input { display: block; width: 100%; margin-block: 8px; }
 .account-tools { margin-bottom: 16px; padding: clamp(16px, 3vw, 24px); border-radius: 7px; background: var(--blue-pale); overflow-wrap: anywhere; }
 .account-tools h3 { margin-bottom: 6px; }
 .account-share { margin-bottom: 14px; }
 .account-share > .button { margin-top: 8px; }
-.account-code { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; }
-.account-code code { font: 700 clamp(1.05rem, 3.4vw, 1.5rem)/1.2 var(--mono); }
 .account-people li { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
 .account-people span { min-width: 0; overflow-wrap: anywhere; }
 .account-joined:not(:empty) { margin-top: 24px; }

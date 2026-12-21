@@ -20,7 +20,10 @@ export function cloudError(error) {
   const messages = {
     'permission-denied': 'This account does not have access.',
     'unavailable': 'Firebase is offline. Try again when you’re connected.',
-    'auth/popup-blocked': 'Allow the Google sign-in popup and try again.',
+    'auth/popup-blocked': 'Your browser blocked Google sign-in. Allow the popup or sign in with email below.',
+    'auth/popup-closed-by-user': 'The Google window was closed. You can try again.',
+    'auth/network-request-failed': 'Check your internet connection and try again.',
+    'auth/account-exists-with-different-credential': 'Sign in with the method you used for this account before.',
     'auth/invalid-credential': 'Check your email and password and try again.',
     'auth/email-already-in-use': 'This email already has an account. Sign in or reset your password.',
     'auth/too-many-requests': 'Too many attempts. Wait a few minutes and try again.',
@@ -29,13 +32,19 @@ export function cloudError(error) {
   return messages[error.code] ?? (error.code?.startsWith('auth/') ? 'Could not sign in. Try again.' : error.message);
 }
 
-export function authForm(admin = false) {
+export function authForm(mode = 'signin') {
+  const admin = mode === 'admin';
+  const action = admin ? 'signin' : mode;
+  const create = action === 'create';
+  const reset = action === 'reset';
   return `<form class="cloud-form" data-account-form="auth">
     <label class="field">Email<input name="email" type="email" autocomplete="username" required></label>
-    <label class="field">Password<input name="password" type="password" autocomplete="current-password" required></label>
-    <div class="actions"><button class="button primary" name="action" value="signin">Sign in</button>
-    ${admin ? '' : '<button class="button" name="action" value="create">Create account</button>'}
-    <button class="button ghost" name="action" value="reset" formnovalidate>Reset password</button></div>
+    ${reset ? '' : `<label class="field">Password<input name="password" type="password"
+      autocomplete="${create ? 'new-password' : 'current-password'}" ${create ? 'minlength="12"' : ''} required></label>`}
+    ${create ? '<p class="account-note">Use at least 12 characters.</p>' : ''}
+    <div class="actions"><button class="button ${admin || action !== 'signin' ? 'primary' : ''}" name="action" value="${action}">
+      ${create ? 'Create account' : reset ? 'Send reset link' : 'Sign in'}</button>
+    ${admin ? '<button class="button ghost" name="action" value="reset" formnovalidate>Reset password</button>' : ''}</div>
   </form>`;
 }
 
@@ -169,27 +178,45 @@ export function cloudFeatures({ workspace, useWorkspace, canReplace, commit, ref
   }
 
   async function setUser(user) {
-    if (user && active?.user.uid === user.uid && active.verified === user.emailVerified) {
-      const { claims } = await user.getIdTokenResult().catch(() => ({ claims: {} }));
-      if (active?.user.uid === user.uid && firebase.account.currentUser === user) active.admin = adminRole(claims);
+    let token = user && await user.getIdTokenResult().catch(() => null);
+    if (user?.emailVerified && token && token.claims.email_verified !== true) {
+      token = await user.getIdTokenResult(true).catch(() => null);
+    }
+    if (firebase.account.currentUser !== user) return;
+    const session = active;
+    // User.reload() can update the profile before Firestore receives a verified ID token.
+    const verified = token ? token.claims.email_verified === true : Boolean(user && session?.user.uid === user.uid && session.verified);
+    if (user && session?.user.uid === user.uid && session.verified === verified) {
+      if (token) {
+        const admin = adminRole(token.claims);
+        if (session.admin !== admin || session.failed.size) {
+          session.admin = admin;
+          if (session.verified) watchLibrary(session);
+        }
+      }
       refresh();
       return;
     }
     if (!user && !active) return;
-    const previous = active;
-    active = user ? { user, verified: user.emailVerified, admin: false, stops: [], queue: Promise.resolve(),
-      issues: new Map(), own: null, shares: null, staff: [], changes: 0, dirty: false, paused: false } : null;
-    previous?.stops.forEach(stop => stop());
+    active = user ? { user, verified, admin: token ? adminRole(token.claims) : false, stops: [], queue: Promise.resolve(),
+      issues: new Map(), own: null, shares: null, staff: [], changes: 0, dirty: false, failed: new Set() } : null;
+    session?.stops.forEach(stop => stop());
     clearTimeout(timer);
     seen.clear();
-    if (previous?.user.uid !== user?.uid) useWorkspace(user?.uid ?? '');
+    if (session?.user.uid !== user?.uid) useWorkspace(user?.uid ?? '');
+    if (active?.verified) watchLibrary(active);
     refresh();
-    if (!active?.verified) return;
-    const session = active;
-    const { claims } = await user.getIdTokenResult().catch(() => ({ claims: {} }));
-    if (active !== session) return;
-    session.admin = adminRole(claims);
+  }
+
+  function watchLibrary(session) {
+    const { user } = session;
     const { db, events } = firebase;
+    session.stops.splice(0).forEach(stop => stop());
+    session.failed.clear();
+    session.own = session.shares = null;
+    session.staff = [];
+    const generation = session.watchGeneration = (session.watchGeneration ?? 0) + 1;
+    const current = () => active === session && session.watchGeneration === generation;
     const sources = [
       ['own', db.collection(events, 'fielddeskUsers', user.uid, 'events'), []],
       ['shares', db.collection(events, 'fielddeskCollaborations'), [db.where('members', 'array-contains', user.email)]],
@@ -197,20 +224,18 @@ export function cloudFeatures({ workspace, useWorkspace, canReplace, commit, ref
     if (session.admin) sources.push(['staff', db.collection(events, 'fielddeskSharedEvents'), []]);
     for (const [key, collection, filters] of sources) {
       session.stops.push(watchPages(db, collection, filters, docs => {
-        if (active !== session) return;
+        if (!current()) return;
         session[key] = docs;
-        session.paused = false;
         wake(0);
       }, () => {
-        if (active !== session) return;
-        session.paused = true;
+        if (!current()) return;
+        session.failed.add(key);
         refresh();
       }));
     }
-    refresh();
   }
 
-  const ready = session => Boolean(session?.own && session.shares);
+  const ready = session => Boolean(session?.own && session.shares && !session.failed.has('own') && !session.failed.has('shares'));
   function catalog(session, state) {
     const docs = new Map();
     for (const doc of session.own ?? []) {
@@ -418,8 +443,9 @@ export function cloudFeatures({ workspace, useWorkspace, canReplace, commit, ref
     return { starting, available, user: session?.user, verified: session?.verified, admin: session?.admin,
       ready: ready(session), count: ownedCount(), limit: ownerLimit, items,
       staff: session?.staff ?? [],
+      canRetry: Boolean(session?.failed.size),
       status: !session?.verified ? 'On this device' : !navigator.onLine ? 'Offline · changes saved here'
-        : session.paused ? 'Sync paused' : !ready(session) || session.dirty ? 'Syncing…'
+        : session.failed.size ? 'Sync paused' : !ready(session) || session.dirty ? 'Syncing…'
           : session.issues.size ? 'Some changes need attention' : 'Synced to your account' };
   }
 
@@ -507,14 +533,19 @@ export function cloudFeatures({ workspace, useWorkspace, canReplace, commit, ref
     if (!message) await setUser(sdk.account.currentUser);
     return message;
   }
-  async function verify(resend) {
+  async function verify(resend, { quiet = false } = {}) {
     const { auth, account } = firebase;
     const user = account.currentUser;
+    if (!user) return;
     if (resend) { await auth.sendEmailVerification(user); return 'Verification link sent.'; }
     await user.reload();
-    if (!user.emailVerified) throw new Error('Open the link in your email, then try again.');
+    if (account.currentUser !== user) return;
+    if (!user.emailVerified) {
+      if (quiet) return;
+      throw new Error('Open the link in your email, then come back to FieldDesk.');
+    }
     await user.getIdToken(true);
-    await setUser(user);
+    if (account.currentUser === user) await setUser(user);
   }
   async function signOut() {
     const session = active;
@@ -526,8 +557,14 @@ export function cloudFeatures({ workspace, useWorkspace, canReplace, commit, ref
     await setUser(null);
   }
 
-  addEventListener('online', () => { void start(); wake(0); refresh(); });
+  function retry() {
+    if (active?.verified && active.failed.size) watchLibrary(active);
+    wake(0);
+    refresh();
+  }
+
+  addEventListener('online', () => { void start(); retry(); });
   addEventListener('offline', refresh);
   return { start, connect, changed, wake, info, createCompetition, remove, useCloudCopy, saveStaffCopy, openStaffCopy, signIn, verify, signOut,
-    signedIn: () => Boolean(active), session: () => active, sdk: () => firebase };
+    retry, signedIn: () => Boolean(active), session: () => active, sdk: () => firebase };
 }

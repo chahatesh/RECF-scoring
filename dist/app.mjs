@@ -18,16 +18,17 @@ const $ = selector => document.querySelector(selector);
 const root = $('#main-content');
 const modal = $('#modal');
 const NAV = { score: 'Scorekeeper', event: 'Competition', history: 'History' };
-const route = () => location.pathname.replace(/\/$/, '') === '/account' || location.hash === '#account'
+const route = () => /^\/(account|join)\/?$/.test(location.pathname) || location.hash === '#account'
   ? 'account' : Object.keys(NAV).find(view => `#${view}` === location.hash) || 'score';
-const pageURL = (view, competition) => view === 'account'
-  ? (competition ? `/account?competition=${encodeURIComponent(competition)}` : '/account') : `/#${view}`;
+const pageURL = (view, { competition, join } = {}) => view === 'account'
+  ? (join ? `/join#${encodeURIComponent(join)}` : competition ? `/account?competition=${encodeURIComponent(competition)}` : '/account') : `/#${view}`;
 const EVENT_TABS = ['desk', 'schedule', 'teams', 'standings', 'solo', 'playoffs'];
 
 let state = loadState();
 let cloud;
 let account;
 let accountModule;
+let inviteTarget;
 let workspaceUid = '';
 let storageReady = true;
 let page = route();
@@ -123,7 +124,7 @@ function render({ moveFocus = false, preserve = false } = {}) {
   if (phoneHost.room) phoneHost.setCompetition(phoneCompetition());
 }
 
-function go(view, clear = true, { competition, push = true } = {}) {
+function go(view, clear = true, { competition, join, invite, push = true } = {}) {
   if (!NAV[view] && view !== 'account') return;
   const returningToDesk = page === 'account' && view === workPage;
   if (page === 'account' && view !== 'account') account?.stop();
@@ -132,14 +133,15 @@ function go(view, clear = true, { competition, push = true } = {}) {
     clock.reset(state.game, state.mode, false);
   }
   page = view;
+  inviteTarget = invite ? competition : undefined;
   if (view !== 'account') {
     workPage = view;
     if (view !== 'event') awardsEvent = undefined;
     if (!returningToDesk) controlTarget = crypto.randomUUID();
   }
-  const url = pageURL(view, competition);
+  const url = pageURL(view, { competition, join });
   if (push && location.pathname + location.search + location.hash !== url) history.pushState({}, '', url);
-  document.title = view === 'account' ? 'Account · FieldDesk' : 'FieldDesk';
+  document.title = view === 'account' ? `${/^\/join\/?$/.test(location.pathname) ? 'Join competition' : 'Account'} · FieldDesk` : 'FieldDesk';
   render({ moveFocus: true });
   cloud?.wake(0);
 }
@@ -450,7 +452,7 @@ function eventForm(event = null) {
       const created = makeEvent(values.get('game'), name, settings);
       await cloud.createCompetition(created);
       state.active = created.id;
-      eventTab = 'teams';
+      eventTab = 'desk';
       persist('Event created');
       go('event');
     }
@@ -900,14 +902,14 @@ function bulkTeams() {
     if (!teams.length) throw new Error('Enter at least one new team.');
     if (event.teams.length + teams.length > 128) throw new Error('This event can have up to 128 teams.');
     event.teams.push(...teams);
-    eventTab = 'teams';
+    if (eventTab !== 'desk') eventTab = 'teams';
     persist(`${teams.length} ${teams.length === 1 ? 'team' : 'teams'} added${skipped ? ` · ${skipped} existing skipped` : ''}`);
     render();
   }, 'Add teams');
 }
 
 const handlers = {
-  page: data => go(data.value, true, { competition: data.competition }),
+  page: data => go(data.value, true, { competition: data.competition, invite: data.openInvite === 'true' }),
   game: data => {
     if (state.game === data.value || !GAMES[data.value] || context) return;
     state.game = data.value;
@@ -1067,20 +1069,28 @@ function refreshCloud() {
   if (link && link.textContent !== label) link.textContent = label;
   const sync = root.querySelector('[data-event-sync]');
   if (sync) {
-    const issue = view.items.find(item => item.event.id === activeEvent()?.id)?.issue;
+    const item = view.items.find(item => item.event.id === activeEvent()?.id);
+    const issue = item?.issue;
     const status = issue?.text ?? view.status;
     if (sync.textContent !== status) sync.textContent = status;
     root.querySelector('[data-sync-review]').hidden = !issue;
+    const invite = root.querySelector('[data-open-invite]');
+    if (invite) invite.hidden = item?.kind === 'joined' || item?.kind === 'staff';
   }
   if (page === 'account') account?.refresh();
 }
 
 function renderAccount() {
-  if (account) { account.render(); return; }
+  if (account) {
+    account.render();
+    if (inviteTarget) { account.prepareInvite(inviteTarget); inviteTarget = undefined; }
+    return;
+  }
   root.innerHTML = '<p role="status">Loading Account…</p>';
   accountModule ??= import('./account.mjs').then(({ accountPage }) => {
-    account = accountPage(root, { cloud, openCompetition, currentCompetition: activeEvent, canLeaveScore });
-    if (page === 'account') account.render();
+    account = accountPage(root, { cloud, openCompetition, openJoin: join => go('account', true, { join }),
+      currentCompetition: activeEvent, canLeaveScore });
+    if (page === 'account') renderAccount();
   }).catch(() => {
     accountModule = undefined;
     if (page === 'account') root.innerHTML = '<p role="alert">Account could not load. Reload this page to try again.</p>';
@@ -1233,7 +1243,7 @@ function startApp() {
   });
   storageReady = saveState(state);
   clock.reset(gameKey(), modeKey(), false);
-  document.title = page === 'account' ? 'Account · FieldDesk' : 'FieldDesk';
+  document.title = page === 'account' ? `${/^\/join\/?$/.test(location.pathname) ? 'Join competition' : 'Account'} · FieldDesk` : 'FieldDesk';
   render();
   void cloud.start();
 
